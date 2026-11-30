@@ -474,13 +474,16 @@ impl Solver {
         let in_same_comp = self.curr_comp_id[c1] == self.curr_comp_id[c2];
 
         if !in_same_comp {
-            // --- Branch 1: SAME (force them into the same piece) ---
+            // --- Branch 1: SAME (they end up in the same piece) ---
+            // Record the constraint instead of fixing a connecting path: the
+            // DIFF branch excludes every same-piece solution, so SAME must
+            // keep all of them.
             let snap = self.snapshot();
             self.debug_current_prop = "pair_same";
-            if self.branch_pair_same(c1, c2).is_ok() {
-                if self.propagate().is_ok() {
-                    self.backtrack_edges();
-                }
+            self.pair_branch.sames.push((c1, c2));
+            self.pair_branch.same_set.insert((c1, c2));
+            if self.propagate().is_ok() {
+                self.backtrack_edges();
             }
             self.restore(snap);
         }
@@ -558,7 +561,10 @@ impl Solver {
                 // Check if non-type-0 rose cell in different component
                 if cur_sym != u8::MAX {
                     let ci2 = self.curr_comp_id[cur];
-                    if ci1 != ci2 && !self.is_diff_inline(c1, cur) {
+                    if ci1 != ci2
+                        && !self.is_diff_inline(c1, cur)
+                        && !self.pair_branch.same_set.contains(&(c1, cur))
+                    {
                         let mut dist = 0usize;
                         let mut tmp = cur;
                         while tmp != c1 {
