@@ -43,9 +43,66 @@ fn shift_both(m: Mask, d: usize) -> Mask {
 }
 
 impl Solver {
+    /// Solitude: an unclued component joins the piece of exactly one clue.
+    /// For area v it must be reachable from a clued component allowing v
+    /// through unclued v-compatible components, with the clued component and
+    /// every component on the way (whole) adding up to at most v cells.
+    fn narrow_by_clue_distance(
+        &self,
+        dom: &mut [Mask],
+        open: &[Vec<(usize, EdgeId)>],
+        all: Mask,
+        changed: &mut bool,
+    ) -> Result<(), ()> {
+        let nc = dom.len();
+        let clued = |ci: usize| self.prop.comp_clue_cells[ci] > 0;
+        let mut dist = vec![usize::MAX; nc];
+        let mut allowed = vec![false; nc];
+        let mut queue = std::collections::VecDeque::new();
+        let mut bits = all;
+        while bits != 0 {
+            let v = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let vbit: Mask = 1 << v;
+            allowed.fill(false);
+            for k in 0..nc {
+                if !clued(k) || dom[k] & vbit == 0 {
+                    continue;
+                }
+                dist.fill(usize::MAX);
+                dist[k] = self.curr_comp_sz[k];
+                queue.push_back(k);
+                while let Some(ci) = queue.pop_front() {
+                    allowed[ci] = true;
+                    for &(cj, _) in &open[ci] {
+                        if clued(cj) || dom[cj] & vbit == 0 {
+                            continue;
+                        }
+                        let d = dist[ci] + self.curr_comp_sz[cj];
+                        if d <= v && d < dist[cj] {
+                            dist[cj] = d;
+                            queue.push_back(cj);
+                        }
+                    }
+                }
+            }
+            for ci in 0..nc {
+                if !clued(ci) && dom[ci] & vbit != 0 && !allowed[ci] {
+                    dom[ci] &= !vbit;
+                    if dom[ci] == 0 {
+                        return Err(());
+                    }
+                    *changed = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn area_domains_apply(&self) -> bool {
         self.eff_max_area <= MAX_AREA
             && (self.puzzle.rules.size_separation
+                || self.puzzle.rules.solitude
                 || !self.puzzle.edge_clues.is_empty()
                 || self
                     .puzzle
@@ -130,6 +187,7 @@ impl Solver {
         }
 
         let size_sep = self.puzzle.rules.size_separation;
+        let solitude = self.puzzle.rules.solitude && self.prop.comp_clue_cells.len() == nc;
         let mut changed = true;
         while changed {
             changed = false;
@@ -201,12 +259,31 @@ impl Solver {
                             }
                         }
                     }
-                    if total < v {
+                    // Solitude: every piece holds one clue, so a piece of area
+                    // v needs a clued component allowing v, and the clues
+                    // that need v are separate pieces of v cells each.
+                    let (clued, need_v) = if solitude {
+                        let clued = members.iter().any(|&ci| self.prop.comp_clue_cells[ci] > 0);
+                        let need_v = members
+                            .iter()
+                            .filter(|&&ci| self.prop.comp_clue_cells[ci] > 0 && dom[ci] == vbit)
+                            .count();
+                        (clued, need_v)
+                    } else {
+                        (true, 0)
+                    };
+                    if need_v * v > total {
+                        return Err(());
+                    }
+                    if total < v || !clued {
                         for &ci in &members {
                             narrow(&mut dom, ci, !vbit)?;
                         }
                     }
                 }
+            }
+            if solitude {
+                self.narrow_by_clue_distance(&mut dom, &open, all, &mut changed)?;
             }
         }
 
