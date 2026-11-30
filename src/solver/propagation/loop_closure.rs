@@ -31,6 +31,11 @@ impl Solver {
             if self.edges[e] != EdgeState::Cut {
                 continue;
             }
+            // Edges next to a missing cell are boundary, like the outer border.
+            let (c1, c2) = self.grid.edge_cells(e);
+            if !self.grid.cell_exists[c1] || !self.grid.cell_exists[c2] {
+                continue;
+            }
             any_cut = true;
             let (v1, v2) = self.grid.edge_vertices(e);
             cd[v1] += 1;
@@ -74,6 +79,28 @@ impl Solver {
             root_odd[r] += 1;
         }
 
+        // Roots whose structure touches a missing cell or the outer border
+        // end on the boundary, so they enclose nothing by themselves.
+        let mut root_on_boundary: Vec<bool> = vec![false; nv];
+        for v in 0..nv {
+            if cd[v] == 0 {
+                continue;
+            }
+            let (vi, vj) = self.grid.vertex_pos(v);
+            let on_boundary = self
+                .grid
+                .vertex_cells(vi, vj)
+                .iter()
+                .any(|c| !c.is_some_and(|c| self.grid.cell_exists[c]));
+            if on_boundary {
+                let mut r = v;
+                while vp[r] != r {
+                    r = vp[r];
+                }
+                root_on_boundary[r] = true;
+            }
+        }
+
         // Classify components: only process roots that have cut edges
         let mut num_loops = 0usize;
         let mut num_open = 0usize;
@@ -93,8 +120,10 @@ impl Solver {
             seen_root[r] = true;
 
             match root_odd[r] {
-                0 => num_loops += 1, // all vertices even degree → loop
-                2 => num_open += 1,  // exactly 2 odd-degree vertices → path
+                // All vertices even degree and off the boundary: a closed loop.
+                0 if !root_on_boundary[r] => num_loops += 1,
+                0 => num_open += 1,
+                2 => num_open += 1, // exactly 2 odd-degree vertices → path
                 _ => {
                     // Branching (3+ odd-degree vertices) — shouldn't happen
                     // with @ + loopy but handle gracefully
@@ -273,5 +302,30 @@ impl Solver {
         }
 
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::solver::test_helpers::make_solver;
+
+    #[test]
+    fn loop_closure_ignores_holes() {
+        // Two missing cells (b2, b4) are holes, not pieces: their pre-cut
+        // borders must not count as closed loops against 2 pieces.
+        let mut s = make_solver(
+            "\
++---+---+---+---+---+
+| _ . _ . _ . _ . _ |
++ . +---+ . +---+ . +
+| _ |   | _ |   | _ |
++ . +---+ . +---+ . +
+| _ . _ . _ . _ . _ |
++---+---+---+---+---+
+",
+        );
+        s.prop.exact_piece_count = Some(2);
+
+        assert_eq!(s.propagate_loop_closure(), Ok(false));
     }
 }
