@@ -32,21 +32,13 @@ impl Solver {
         let is_loopy = self.puzzle.rules.loopy;
         for i in 0..=self.grid.rows {
             for j in 0..=self.grid.cols {
-                let mut cut_count = 0usize;
-                let mut unk_edges = Vec::new();
-                for eid in self.grid.vertex_edges(i, j).into_iter().flatten() {
-                    match self.edges[eid] {
-                        EdgeState::Cut => cut_count += 1,
-                        EdgeState::Unknown => unk_edges.push(eid),
-                        _ => {}
-                    }
-                }
+                // The outer border and the boundary of missing cells count as
+                // split, as in the game.
+                let (cut_count, unk_edges) = self.vertex_split_state(i, j);
 
                 if is_loopy {
                     // Loopy: exactly 3 cuts is forbidden (T-junctions).
-                    // 0, 1, 2, 4 are all allowed. The outer border and the
-                    // boundary of missing cells count as split, as in the game.
-                    let (cut_count, unk_edges) = self.vertex_split_state(i, j);
+                    // 0, 1, 2, 4 are all allowed.
                     if cut_count == 3 && unk_edges.is_empty() {
                         return Err(()); // T-junction confirmed (no unknowns left)
                     }
@@ -102,8 +94,11 @@ impl Solver {
                             return Err(());
                         }
                     }
-                } else if self.puzzle.rules.bricky {
-                    // Bricky: at most 3 cuts (no cross junctions)
+                }
+                if self.puzzle.rules.bricky {
+                    // Bricky: at most 3 cuts (no cross junctions). Recount, as
+                    // loopy may have just decided some edges.
+                    let (cut_count, unk_edges) = self.vertex_split_state(i, j);
                     if cut_count > 3 {
                         return Err(());
                     }
@@ -173,6 +168,29 @@ mod tests {
     }
 
     #[test]
+    fn propagate_bricky_ignores_edges_between_missing_cells() {
+        // b1 and c1 are missing, and the parser pre-cuts the edge between them.
+        // At the vertex between b1, b2, c1, c2 only two edges are split, so
+        // b2|c2 may still be Cut.
+        let mut s = make_solver(
+            "\
++---+---+
+| _ . _ |
++---+ . +
+    | _ |
+    + . +
+    | _ |
+    +---+
+",
+        );
+        s.puzzle.rules.bricky = true;
+        let e = s.grid.h_edge(1, 1);
+
+        assert_eq!(s.propagate_bricky_loopy(), Ok(false));
+        assert_eq!(s.edges[e], EdgeState::Unknown);
+    }
+
+    #[test]
     fn propagate_bricky_two_cuts_force_nothing() {
         // 2 Cut + 2 Unknown: either unknown may still be Cut, so nothing is forced.
         let mut s = bricky_solver_3x3();
@@ -195,6 +213,21 @@ mod tests {
 
         assert_eq!(s.propagate_bricky_loopy(), Ok(true));
         assert_eq!(s.edges[edges[0]], EdgeState::Uncut);
+    }
+
+    #[test]
+    fn propagate_bricky_and_loopy_reject_three_cuts() {
+        // With both rules a third Cut can become neither a T nor a cross.
+        // Vertex (2,2) of a 4x4 grid keeps every touched edge off the border.
+        let mut s = make_solver(LOOPY_4X4);
+        s.puzzle.rules.bricky = true;
+        s.puzzle.rules.loopy = true;
+        let edges: Vec<_> = s.grid.vertex_edges(2, 2).into_iter().flatten().collect();
+        for &e in &edges[1..] {
+            let _ = s.set_edge(e, EdgeState::Cut);
+        }
+
+        assert_eq!(s.propagate_bricky_loopy(), Err(()));
     }
 
     #[test]
