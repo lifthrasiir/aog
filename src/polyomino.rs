@@ -220,10 +220,9 @@ fn poly_rec(
             }
         }
 
-        // Pruning: check after computing new_untried (includes growth from neighbors)
-        if cells.len() + new_untried.len() >= target {
-            poly_rec(target, cells, &new_untried, placed, seen, results);
-        }
+        // No size-based pruning: untried cells keep adding neighbours, so their
+        // count is no bound on how far the polyomino can still grow.
+        poly_rec(target, cells, &new_untried, placed, seen, results);
 
         cells.pop();
         for p in &placed_added {
@@ -400,7 +399,7 @@ mod tests {
     // OEIS A000105: number of free polyominoes
     #[test]
     fn enumerate_counts() {
-        let expected = [1, 1, 2, 5, 12, 35, 108, 369];
+        let expected = [1, 1, 2, 5, 12, 35, 108, 369, 1285, 4655];
         for (i, &exp) in expected.iter().enumerate() {
             let n = i + 1;
             let shapes = enumerate_free_polyominoes(n);
