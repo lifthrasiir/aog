@@ -65,7 +65,7 @@ impl Solver {
     /// Redelmeier enumeration of connected cell sets containing `start` and
     /// avoiding `blocked`; each set is visited exactly once. `visit` receives
     /// the current cells and returns `(record, extend)`.
-    fn enumerate_connected(
+    pub(crate) fn enumerate_connected(
         adj: &[Vec<CellId>],
         start: CellId,
         blocked: &[bool],

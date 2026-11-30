@@ -4,7 +4,7 @@ use crate::types::*;
 use std::collections::HashMap;
 
 impl Solver {
-    const MAX_ENUM_SIZE: usize = 10;
+    const MAX_ENUM_SIZE: usize = 8;
 
     pub(crate) fn solve_normal(&mut self) {
         // When distinct area sum = total cells, use grouped area search
@@ -123,6 +123,9 @@ impl Solver {
                 if rose_count > 0 && num_pieces != rose_count {
                     continue;
                 }
+                if self.prop.exact_piece_count.is_some_and(|p| p != num_pieces) {
+                    continue;
+                }
 
                 if area <= Self::MAX_ENUM_SIZE {
                     let shapes = polyomino::enumerate_free_polyominoes(area);
@@ -141,6 +144,9 @@ impl Solver {
                         if self.solution_count > 0 {
                             return;
                         }
+                    }
+                    if rose_count != 2 && self.solve_match_anchored(area) {
+                        continue;
                     }
                     // Fallback: edge search with tightened bounds
                     tracing::info!(area, "match: area > enum max, edge search fallback");
