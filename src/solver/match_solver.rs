@@ -62,8 +62,20 @@ impl Solver {
         } else if total_clue_area > 0 && self.should_try_hybrid(total_clue_area) {
             self.solve_hybrid();
         } else {
+            if self.should_try_k_pieces() && self.solve_k_pieces() {
+                return;
+            }
             self.backtrack_edges();
         }
+    }
+
+    /// Piece-by-piece enumeration pays off with small pieces or few of them.
+    fn should_try_k_pieces(&self) -> bool {
+        let most_pieces = self
+            .prop
+            .exact_piece_count
+            .unwrap_or(self.total_cells / self.eff_min_area.max(1));
+        !self.has_compass_clue && (self.eff_max_area <= 12 || most_pieces <= 4)
     }
 
     /// Check if hybrid (piece placements + edge search) is appropriate:
