@@ -429,6 +429,19 @@ shape bank T L
     }
 
     #[test]
+    fn size_separation_merged_component_can_grow() {
+        // {a1,a2} is a 2-piece; {a3} and {a4} merging into size 2 is not
+        // final since it can still absorb a5: {a3,a4,a5} is valid.
+        let (count, _) = solve_input(
+            "size separation\n\
+             +---+---+---+---+---+\n\
+             | 2 . 2 . _ . _ . _ |\n\
+             +---+---+---+---+---+\n",
+        );
+        assert_eq!(count, 2);
+    }
+
+    #[test]
     fn no_solution_when_impossible() {
         // 1x2 grid, minimum 4 → impossible
         let (count, output) = solve_input(

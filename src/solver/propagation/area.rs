@@ -72,6 +72,9 @@ impl Solver {
             }
         }
 
+        // Stamp before any edge is forced below: Uncut edges forced by this
+        // function make the components stale again.
+        self.prop.comp_epoch = self.uncut_epoch;
         self.curr_comp_id.resize(n, usize::MAX);
         for c in 0..n {
             if self.grid.cell_exists[c] {
@@ -421,9 +424,25 @@ impl Solver {
                     continue;
                 }
                 let merged_sz = self.curr_comp_sz[ci1] + self.curr_comp_sz[ci2];
-                if sealed_neighbor_sizes[ci1].contains(&merged_sz)
-                    || sealed_neighbor_sizes[ci2].contains(&merged_sz)
+                if !(sealed_neighbor_sizes[ci1].contains(&merged_sz)
+                    || sealed_neighbor_sizes[ci2].contains(&merged_sz))
                 {
+                    continue;
+                }
+                // The merged size is only final if the merge would be sealed,
+                // i.e. no unknown edge leads out of the two components.
+                let leads_out = [ci1, ci2].iter().any(|&ci| {
+                    self.prop.growth_edges[ci].iter().any(|&g| {
+                        if self.edges[g] != EdgeState::Unknown {
+                            return false;
+                        }
+                        let (a, b) = self.grid.edge_cells(g);
+                        let (ca, cb) = (self.curr_comp_id[a], self.curr_comp_id[b]);
+                        let other = if ca == ci { cb } else { ca };
+                        other != ci1 && other != ci2
+                    })
+                });
+                if !leads_out {
                     merge_conflict_ef.force_cut(e);
                 }
             }
@@ -1157,7 +1176,17 @@ impl Solver {
     fn propagate_area_constraints(&mut self, num_comp: usize) -> Result<bool, ()> {
         let mut progress = false;
 
-        progress |= self.propagate_size_separation(num_comp)?;
+        // Each step below reads the components; once one of them sets an
+        // Uncut edge they are stale and the rest waits for the next round.
+        macro_rules! step {
+            ($call:expr) => {
+                progress |= $call?;
+                if !self.comps_fresh() {
+                    return Ok(true);
+                }
+            };
+        }
+        step!(self.propagate_size_separation(num_comp));
 
         // Cache growth edge counts for edge selection heuristic
         // (growth_edges may contain stale Cut edges from build_components, so filter)
@@ -1235,11 +1264,11 @@ impl Solver {
             }
         }
 
-        progress |= self.propagate_compass_in_components(num_comp)?;
-        progress |= self.propagate_compass_placement_enumeration(num_comp)?;
-        progress |= self.propagate_boxy_nonboxy(num_comp)?;
-        progress |= self.propagate_inequality_clues(num_comp)?;
-        progress |= self.propagate_diff_clues(num_comp)?;
+        step!(self.propagate_compass_in_components(num_comp));
+        step!(self.propagate_compass_placement_enumeration(num_comp));
+        step!(self.propagate_boxy_nonboxy(num_comp));
+        step!(self.propagate_inequality_clues(num_comp));
+        step!(self.propagate_diff_clues(num_comp));
 
         if self.puzzle.rules.size_separation {
             for e in 0..self.grid.num_edges() {
@@ -1275,6 +1304,10 @@ impl Solver {
             unk = self.curr_unknown,
             "build_components"
         );
+        if !self.comps_fresh() {
+            // build_components forced an Uncut edge; rebuild next round.
+            return Ok(true);
+        }
 
         // Cut edge straddle check: if both cells of any Cut edge are in
         // the same component (connected via Uncut edges around the Cut),
@@ -1356,7 +1389,13 @@ impl Solver {
         }
 
         let progress = self.propagate_area_constraints(num_comp)?;
+        if !self.comps_fresh() {
+            return Ok(true);
+        }
         self.propagate_shape_constraints(num_comp)?;
+        if !self.comps_fresh() {
+            return Ok(true);
+        }
         self.check_complement_feasibility(num_comp)?;
         Ok(progress)
     }

@@ -35,6 +35,9 @@ pub struct Solver {
     pub(crate) best_pieces: Vec<Piece>,
     pub(crate) best_edges: Vec<EdgeState>,
     pub(crate) changed: Vec<(EdgeId, EdgeState)>,
+    /// Bumped whenever an edge becomes Uncut or edges are restored, i.e.
+    /// whenever previously built components may have merged or split.
+    pub(crate) uncut_epoch: u64,
     pub(crate) is_pre_cut: Vec<bool>,
     pub(crate) eff_min_area: usize,
     pub(crate) eff_max_area: usize,
@@ -216,6 +219,7 @@ impl Solver {
             best_pieces: Vec::new(),
             best_edges: Vec::new(),
             changed: Vec::new(),
+            uncut_epoch: 0,
             is_pre_cut: vec![false; n],
             eff_min_area: 1,
             eff_max_area: usize::MAX,

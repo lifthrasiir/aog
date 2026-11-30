@@ -50,6 +50,7 @@ impl Solver {
         let mut progress = false;
 
         // ── Check 1: single growth edge forcing ──
+        let mut forced_now: Vec<EdgeId> = Vec::new();
         {
             let growing_list = std::mem::take(&mut self.prop.growing_list);
             for &ci in &growing_list {
@@ -61,11 +62,14 @@ impl Solver {
                 if !must_grow {
                     continue;
                 }
-                // Count current Unknown growth edges
+                // Count Unknown growth edges as of the component build: edges
+                // forced Uncut earlier in this loop merged components, so they
+                // still count (otherwise a merged neighbour looks like a
+                // single remaining exit).
                 let mut unk_edge: Option<EdgeId> = None;
                 let mut unk_count = 0usize;
                 for &e in &self.prop.growth_edges[ci] {
-                    if self.edges[e] == EdgeState::Unknown {
+                    if self.edges[e] == EdgeState::Unknown || forced_now.contains(&e) {
                         unk_count += 1;
                         unk_edge = Some(e);
                         if unk_count > 1 {
@@ -82,11 +86,14 @@ impl Solver {
                         min_area = self.prop.curr_min_area[ci],
                         "dual_conn Check1: single growth edge, forcing Uncut"
                     );
-                    if !self.set_edge(e, EdgeState::Uncut) {
-                        self.prop.growing_list = growing_list;
-                        return Err(());
+                    if self.edges[e] == EdgeState::Unknown {
+                        if !self.set_edge(e, EdgeState::Uncut) {
+                            self.prop.growing_list = growing_list;
+                            return Err(());
+                        }
+                        forced_now.push(e);
+                        progress = true;
                     }
-                    progress = true;
                 }
             }
             self.prop.growing_list = growing_list;

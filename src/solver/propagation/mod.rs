@@ -43,6 +43,8 @@ pub(crate) struct PropagationState {
     pub(crate) growing_list: Vec<usize>,
     /// Precomputed list of sealed component indices (populated by build_components).
     pub(crate) sealed_list: Vec<usize>,
+    /// `uncut_epoch` at the time components were last built.
+    pub(crate) comp_epoch: u64,
 }
 
 impl PropagationState {
@@ -68,15 +70,17 @@ impl PropagationState {
             comp_buf2: Vec::new(),
             growing_list: Vec::new(),
             sealed_list: Vec::new(),
+            comp_epoch: u64::MAX,
         }
     }
 }
 
 impl Solver {
     /// Check if all currently-decided edges are consistent with the known solution.
-    /// Used for debug tracing of false contradictions.
+    /// Used for debug tracing of false contradictions. This includes probe
+    /// assignments, so a probe of the wrong value is never on the path.
     pub(crate) fn on_solution_path(&self) -> bool {
-        if self.debug_known_solution.is_empty() || self.in_probing {
+        if self.debug_known_solution.is_empty() {
             return false;
         }
         self.edges.iter().enumerate().all(|(i, &curr)| {
@@ -111,6 +115,7 @@ impl Solver {
                             tracing::warn!(
                                 prop = $name,
                                 depth = self.search_depth,
+                                probing = self.in_probing,
                                 unknown = self.curr_unknown,
                                 "FALSE_ERR"
                             );
@@ -152,17 +157,21 @@ impl Solver {
                 self.propagate_delta_gemini_interaction()
             );
             run_prop!("area_bounds", true, self.propagate_area_bounds());
+            // Propagators below read the components built by `area_bounds`.
+            // They are skipped while stale: staleness means an Uncut edge was
+            // set since the build, so this round made progress and repeats.
             run_prop!(
                 "dual_conn",
-                self.rose_bits_all != 0 && self.prop.exact_piece_count.map_or(false, |p| p >= 2),
+                self.comps_fresh()
+                    && self.rose_bits_all != 0 && self.prop.exact_piece_count.map_or(false, |p| p >= 2),
                 self.propagate_dual_connectivity()
             );
-            run_prop!("rose_parity", true, self.propagate_parity());
-            run_prop!("rose_sep", true, self.propagate_rose_separation());
-            run_prop!("rose_phase3", true, self.propagate_rose_phase3());
+            run_prop!("rose_parity", self.comps_fresh(), self.propagate_parity());
+            run_prop!("rose_sep", self.comps_fresh(), self.propagate_rose_separation());
+            run_prop!("rose_phase3", self.comps_fresh(), self.propagate_rose_phase3());
             run_prop!(
                 "same_area_reach",
-                self.prop.same_area_groups,
+                self.comps_fresh() && self.prop.same_area_groups,
                 self.propagate_same_area_reachability()
             );
             run_prop!(
@@ -172,10 +181,10 @@ impl Solver {
             );
             run_prop!(
                 "compass_basic",
-                self.has_compass_clue,
+                self.comps_fresh() && self.has_compass_clue,
                 self.propagate_compass()
             );
-            run_prop!("watchtower", true, self.propagate_watchtower());
+            run_prop!("watchtower", self.comps_fresh(), self.propagate_watchtower());
 
             if !progress {
                 // Failed literal detection (probing): probe each unknown edge
@@ -320,6 +329,7 @@ impl Solver {
     ) -> bool {
         out.clear();
         let snap = self.snapshot();
+        self.debug_current_prop = "probe_try";
         let ok = self.set_edge(e, val) && self.propagate().is_ok();
         if ok {
             for &(f, _) in &self.changed[snap.edges..] {
@@ -327,6 +337,7 @@ impl Solver {
             }
         }
         self.restore(snap);
+        self.debug_current_prop = "probe";
         tracing::trace!(edge = e, val = ?val, ok, unk = self.curr_unknown, "probe result");
         ok
     }

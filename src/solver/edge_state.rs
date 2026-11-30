@@ -54,9 +54,9 @@ impl Solver {
         // Debug: detect when we're forcing an edge to a value that contradicts
         // the known correct solution while still on the solution path.
         if !self.debug_known_solution.is_empty()
-            && !self.in_probing
             && e < self.debug_known_solution.len()
             && self.debug_current_prop != "branch"
+            && self.debug_current_prop != "probe_try"
         {
             let known = self.debug_known_solution[e];
             if known != EdgeState::Unknown && known != s {
@@ -82,6 +82,7 @@ impl Solver {
                         forced = ?s,
                         known = ?known,
                         depth = self.search_depth,
+                        probing = self.in_probing,
                         unknown = self.curr_unknown,
                         "SOLUTION_KILL"
                     );
@@ -90,6 +91,9 @@ impl Solver {
         }
         self.edges[e] = s;
         self.curr_unknown -= 1;
+        if s == EdgeState::Uncut {
+            self.uncut_epoch += 1;
+        }
         self.changed.push((e, EdgeState::Unknown));
         tracing::trace!(
             edge = e,
@@ -147,6 +151,11 @@ impl Solver {
     }
 
     pub(crate) fn restore(&mut self, snap: Snapshot) {
+        // Undoing any edge (even a Cut, which may have sealed a component)
+        // invalidates components built since the snapshot.
+        if self.changed.len() > snap.edges {
+            self.uncut_epoch += 1;
+        }
         while self.changed.len() > snap.edges {
             let (e, old_state) = self.changed.pop().unwrap();
             if self.edges[e] != EdgeState::Unknown && old_state == EdgeState::Unknown {
@@ -172,9 +181,19 @@ impl Solver {
     /// This encapsulates the repeated `snapshot → set edges → propagate → restore` pattern.
     pub(crate) fn probe(&mut self, setup: impl FnOnce(&mut Self) -> bool) -> bool {
         let snap = self.snapshot();
+        self.debug_current_prop = "probe_try";
         let ok = setup(self) && self.propagate().is_ok();
         self.restore(snap);
+        self.debug_current_prop = "probe";
         ok
+    }
+
+    /// Whether the component data (`curr_comp_id`, `comp_cells`,
+    /// `growth_edges`, ...) still describes the current Uncut edges.
+    /// Extra Cut edges since the build only make the data conservative.
+    #[inline]
+    pub(crate) fn comps_fresh(&self) -> bool {
+        self.prop.comp_epoch == self.uncut_epoch
     }
 
     // Component sealed/growing helpers (reads can_grow_buf directly)
