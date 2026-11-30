@@ -193,7 +193,8 @@ impl Solver {
                 CellClue::Palisade { .. } => {}
             }
         }
-        true
+        // Rose window: every piece holds exactly one cell of each symbol.
+        rose_seen == u64::from(self.rose_bits_all)
     }
 
     /// Enumerate the pieces containing each area, polyomino and (sufficiently
