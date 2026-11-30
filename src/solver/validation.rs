@@ -108,7 +108,43 @@ impl Solver {
         if !self.validate_vertex_clues(&cell_piece) {
             return false;
         }
+        if !self.validate_junctions(&cell_piece) {
+            return false;
+        }
 
+        true
+    }
+
+    /// Bricky forbids 4 split edges at a vertex, loopy forbids 3. Edges along the
+    /// grid border or next to a missing cell count as split.
+    fn validate_junctions(&self, cell_piece: &[usize]) -> bool {
+        let (bricky, loopy) = (self.puzzle.rules.bricky, self.puzzle.rules.loopy);
+        if !bricky && !loopy {
+            return true;
+        }
+        let piece_at = |r: usize, c: usize| -> Option<usize> {
+            if r == 0 || c == 0 || r > self.grid.rows || c > self.grid.cols {
+                return None;
+            }
+            let cid = self.grid.cell_id(r - 1, c - 1);
+            self.grid.cell_exists[cid].then(|| cell_piece[cid])
+        };
+        for i in 0..=self.grid.rows {
+            for j in 0..=self.grid.cols {
+                // Cells around vertex (i, j), shifted by one so that row/col 0 is outside.
+                let (nw, ne) = (piece_at(i, j), piece_at(i, j + 1));
+                let (sw, se) = (piece_at(i + 1, j), piece_at(i + 1, j + 1));
+                let mut splits = 0;
+                for (a, b) in [(nw, ne), (sw, se), (nw, sw), (ne, se)] {
+                    if (a.is_some() || b.is_some()) && a != b {
+                        splits += 1;
+                    }
+                }
+                if (bricky && splits == 4) || (loopy && splits == 3) {
+                    return false;
+                }
+            }
+        }
         true
     }
 
@@ -476,6 +512,53 @@ mod tests {
         let pieces = s.compute_pieces();
         assert_eq!(pieces.len(), 4);
         assert!(pieces.iter().all(|p| p.area == 1));
+    }
+
+    /// Validate `input` with every Unknown edge set to `fill`.
+    fn valid(input: &str, fill: EdgeState) -> bool {
+        let mut s = make_solver(input);
+        for e in 0..s.grid.num_edges() {
+            if s.edges[e] == EdgeState::Unknown {
+                s.edges[e] = fill;
+            }
+        }
+        let pieces = s.compute_pieces();
+        s.validate(&pieces)
+    }
+
+    const GRID_2X2: &str = "\
++---+---+
+| _ . _ |
++ . + . +
+| _ . _ |
++---+---+
+";
+
+    const STRIP_1X2: &str = "\
++---+---+
+| _ . _ |
++---+---+
+";
+
+    fn rule(rule: &str, grid: &str) -> String {
+        format!("{rule}\n{grid}")
+    }
+
+    #[test]
+    fn bricky_rejects_cross() {
+        assert!(valid(GRID_2X2, EdgeState::Cut));
+        assert!(!valid(&rule("bricky", GRID_2X2), EdgeState::Cut));
+    }
+
+    #[test]
+    fn loopy_counts_outer_border() {
+        // A cut reaching the outer border makes a T-junction with it.
+        assert!(valid(STRIP_1X2, EdgeState::Cut));
+        assert!(!valid(&rule("loopy", STRIP_1X2), EdgeState::Cut));
+        assert!(valid(&rule("loopy", STRIP_1X2), EdgeState::Uncut));
+        // Four monominoes meet in a cross, which loopy allows, but every cut
+        // still ends on the border.
+        assert!(!valid(&rule("loopy", GRID_2X2), EdgeState::Cut));
     }
 
     /// 1x3 strip `a1 a2 | a3` under mingle shape; `cut_first` also splits a1|a2.
