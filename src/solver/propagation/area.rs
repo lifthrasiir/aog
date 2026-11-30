@@ -1140,8 +1140,12 @@ impl Solver {
                 continue;
             }
             match cl.kind {
-                EdgeClueKind::Inequality { smaller_first: true } => lt.push((a, b)),
-                EdgeClueKind::Inequality { smaller_first: false } => lt.push((b, a)),
+                EdgeClueKind::Inequality {
+                    smaller_first: true,
+                } => lt.push((a, b)),
+                EdgeClueKind::Inequality {
+                    smaller_first: false,
+                } => lt.push((b, a)),
                 EdgeClueKind::Diff { value } => diffs.push((a, b, value)),
                 _ => {}
             }
@@ -1206,8 +1210,7 @@ impl Solver {
                     let mut nlo = lo[y].saturating_sub(d).max(1);
                     let mut nhi = hi[y].saturating_add(d);
                     // The lower branch is empty below or above x's range.
-                    let low_branch_ok =
-                        hi[y] >= d + 1 && lo[x] <= hi[y] - d && hi[x] + d >= lo[y];
+                    let low_branch_ok = hi[y] >= d + 1 && lo[x] <= hi[y] - d && hi[x] + d >= lo[y];
                     if !low_branch_ok {
                         nlo = nlo.max(lo[y] + d);
                     }
