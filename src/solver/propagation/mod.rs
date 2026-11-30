@@ -1,4 +1,5 @@
 mod area;
+mod area_domains;
 mod bricky_loopy;
 mod compass;
 mod delta_gemini;
@@ -174,6 +175,11 @@ impl Solver {
                 self.propagate_delta_gemini_interaction()
             );
             run_prop!("area_bounds", true, self.propagate_area_bounds());
+            run_prop!(
+                "area_domains",
+                !self.in_probing && self.comps_fresh() && self.area_domains_apply(),
+                self.propagate_area_domains()
+            );
             // Propagators below read the components built by `area_bounds`.
             // They are skipped while stale: staleness means an Uncut edge was
             // set since the build, so this round made progress and repeats.

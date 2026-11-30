@@ -8,7 +8,7 @@ impl Solver {
     /// Otherwise, search through all non-Cut edges to find the total reachable cell
     /// count (i.e. the size if all Unknown edges were Uncut), capped at local max area.
     /// This is always a true upper bound: the component can never grow beyond this.
-    fn growth_potential(&mut self, ci: usize) -> usize {
+    pub(super) fn growth_potential(&mut self, ci: usize) -> usize {
         if let Some(target) = self.curr_target_area[ci] {
             return target;
         }
