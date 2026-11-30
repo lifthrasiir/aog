@@ -11,6 +11,7 @@ mod pieces;
 mod progress;
 mod propagation;
 pub(crate) mod shapes;
+mod two_piece;
 mod validation;
 
 pub(crate) use edge_state::EdgeForcer;

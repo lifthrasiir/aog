@@ -65,7 +65,7 @@ impl Solver {
     }
 
     /// Whether cell `c` may lie in a piece of `area` cells (area clues).
-    fn cell_fits_area(&self, c: CellId, area: usize) -> bool {
+    pub(crate) fn cell_fits_area(&self, c: CellId, area: usize) -> bool {
         self.cell_clues_indexed[c]
             .iter()
             .all(|&i| match &self.puzzle.cell_clues[i] {
@@ -76,7 +76,7 @@ impl Solver {
     }
 
     /// No rose symbol appears twice among `cells`.
-    fn rose_cells_distinct(&self, cells: &[CellId]) -> bool {
+    pub(crate) fn rose_cells_distinct(&self, cells: &[CellId]) -> bool {
         let mut seen = 0u8;
         for &c in cells {
             let s = self.cell_rose_sym[c];
@@ -92,7 +92,11 @@ impl Solver {
 
     /// Whether `cells` can be one piece given the decided edges: no Cut edge
     /// inside it and no Uncut edge leaving it.
-    fn piece_fits_edges(&self, cells: &[CellId], inside: &dyn Fn(CellId) -> bool) -> bool {
+    pub(crate) fn piece_fits_edges(
+        &self,
+        cells: &[CellId],
+        inside: &dyn Fn(CellId) -> bool,
+    ) -> bool {
         for &c in cells {
             for e in self.grid.cell_edges(c).into_iter().flatten() {
                 let (a, b) = self.grid.edge_cells(e);
@@ -210,7 +214,7 @@ impl Solver {
         }
     }
 
-    fn record_partition(&mut self, parts: &[Vec<CellId>]) {
+    pub(crate) fn record_partition(&mut self, parts: &[Vec<CellId>]) {
         let n = self.grid.num_cells();
         let mut cell_to_piece = vec![usize::MAX; n];
         let pieces: Vec<Piece> = parts

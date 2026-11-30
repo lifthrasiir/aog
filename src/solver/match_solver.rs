@@ -7,6 +7,9 @@ impl Solver {
     const MAX_ENUM_SIZE: usize = 8;
 
     pub(crate) fn solve_normal(&mut self) {
+        if self.prop.exact_piece_count == Some(2) && self.solve_two_pieces() {
+            return;
+        }
         // When distinct area sum = total cells, use grouped area search
         if self.prop.same_area_groups {
             self.solve_grouped_areas();
