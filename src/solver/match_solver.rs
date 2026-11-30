@@ -112,7 +112,7 @@ impl Solver {
             // match + shape bank: try each bank shape whose area divides total
             let bank_shapes: Vec<Shape> = self.puzzle.rules.shape_bank.clone();
             for shape in &bank_shapes {
-                if self.solution_count >= 2 {
+                if self.halted() {
                     return;
                 }
                 let area = shape.cells.len();
@@ -134,7 +134,7 @@ impl Solver {
             let candidates = Self::divisors_in_range(total, self.eff_min_area, self.eff_max_area);
 
             for area in candidates {
-                if self.solution_count >= 2 {
+                if self.halted() {
                     return;
                 }
                 let num_pieces = total / area;
@@ -149,7 +149,7 @@ impl Solver {
                     let shapes = polyomino::enumerate_free_polyominoes(area);
                     tracing::info!(area, pieces = num_pieces, polyominoes = shapes.len(), "match: enumerating free polyominoes");
                     for shape in &shapes {
-                        if self.solution_count >= 2 {
+                        if self.halted() {
                             return;
                         }
                         self.try_single_shape(shape);

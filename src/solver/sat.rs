@@ -12,8 +12,19 @@ use super::Solver;
 use crate::polyomino;
 use crate::types::*;
 
+/// Lets CaDiCaL stop when the solver is told to.
+struct StopFlag(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+
+impl cadical::Callbacks for StopFlag {
+    fn terminate(&mut self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 struct Sat {
-    solver: cadical::Solver,
+    solver: cadical::Solver<StopFlag>,
     /// Variable of each edge between existing cells (0 when none).
     var: Vec<i32>,
     /// Edges with a variable.
@@ -38,20 +49,34 @@ struct Parts {
 }
 
 impl Solver {
-    pub(crate) fn sat_enabled() -> bool {
+    /// `AOG_SAT` set: the SAT backend alone, without a time budget.
+    pub(crate) fn sat_only() -> bool {
         std::env::var_os("AOG_SAT").is_some()
     }
 
-    /// Solve with the SAT backend, counting up to two solutions.
-    pub(crate) fn solve_sat(&mut self) {
+    /// Solve with the SAT backend, counting up to two solutions. When told
+    /// to stop (see `halted`) nothing is recorded and false is returned;
+    /// otherwise the solutions found are recorded and true is returned.
+    pub(crate) fn solve_sat(&mut self) -> bool {
         let mut sat = self.build_sat();
+        sat.solver.set_callbacks(Some(StopFlag(self.stop.clone())));
         let started = std::time::Instant::now();
         let mut rounds = 0usize;
+        let mut found: Vec<(Vec<Piece>, Vec<usize>)> = Vec::new();
+        let mut finished = true;
         loop {
             rounds += 1;
+            if self.halted() {
+                finished = false;
+                break;
+            }
             match sat.solver.solve() {
                 Some(true) => {}
-                _ => break,
+                Some(false) => break,
+                None => {
+                    finished = false;
+                    break;
+                }
             }
             let cut: Vec<bool> = (0..self.grid.num_edges())
                 .map(|e| sat.var[e] != 0 && sat.solver.value(sat.var[e]) == Some(true))
@@ -72,12 +97,12 @@ impl Solver {
                 let snap = self.snapshot();
                 self.set_edges_from_pieces(&pieces, &cell_to_piece);
                 let valid = self.validate(&pieces);
-                if valid {
-                    self.save_solution(pieces);
-                }
                 self.restore(snap);
-                if self.solution_count >= 2 {
-                    break;
+                if valid {
+                    found.push((pieces, cell_to_piece));
+                    if found.len() >= 2 {
+                        break;
+                    }
                 }
                 // Exclude this model (a solution, or a violation not
                 // localised above).
@@ -91,9 +116,20 @@ impl Solver {
         tracing::info!(
             rounds,
             clauses = sat.solver.num_clauses(),
-            solutions = self.solution_count,
-            "sat backend finished"
+            solutions = found.len(),
+            finished,
+            "sat backend"
         );
+        if !finished {
+            return false;
+        }
+        for (pieces, cell_to_piece) in found {
+            let snap = self.snapshot();
+            self.set_edges_from_pieces(&pieces, &cell_to_piece);
+            self.save_solution(pieces);
+            self.restore(snap);
+        }
+        true
     }
 
     fn build_sat(&self) -> Sat {
@@ -108,7 +144,7 @@ impl Solver {
             }
         }
         let mut sat = Sat {
-            solver: cadical::Solver::new(),
+            solver: cadical::Solver::<StopFlag>::new(),
             var,
             real,
         };

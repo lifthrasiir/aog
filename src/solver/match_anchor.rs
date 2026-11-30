@@ -49,7 +49,7 @@ impl Solver {
                 if visits > VISIT_BUDGET && self.solution_count == 0 {
                     gave_up = true;
                 }
-                if gave_up || self.solution_count >= 2 || !self.rose_cells_distinct(cur) {
+                if gave_up || self.halted() || !self.rose_cells_distinct(cur) {
                     return (false, false);
                 }
                 if cur.len() == area {
@@ -164,7 +164,7 @@ impl Solver {
     }
 
     fn tile_rest(&mut self, t: &mut Tiler, from: CellId) {
-        if self.solution_count >= 2 {
+        if self.halted() {
             return;
         }
         let n = self.grid.num_cells();
@@ -208,7 +208,7 @@ impl Solver {
             for &c in &cells {
                 t.owner[c] = usize::MAX;
             }
-            if self.solution_count >= 2 {
+            if self.halted() {
                 return;
             }
         }

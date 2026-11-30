@@ -3,6 +3,7 @@ use crate::types::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// State exclusive to the match-coupled solver (2-piece symmetric search).
+#[derive(Clone)]
 pub(crate) struct MatchCoupledState {
     /// Seen piece1 cell sets for deduplication of bipartite solutions.
     pub(crate) seen_partitions: HashSet<Vec<CellId>>,
@@ -175,7 +176,7 @@ impl Solver {
                                 .copied()
                                 .collect();
                             self.record_bipartite_solution(&p1, &p2);
-                            if self.solution_count >= 2 {
+                            if self.halted() {
                                 return;
                             }
                         }
@@ -199,7 +200,7 @@ impl Solver {
                         tracing::info!(solutions = self.solution_count, nodes = self.node_count, "coupled: DFS found solution(s)");
                     }
 
-                    if self.solution_count >= 2 {
+                    if self.halted() {
                         return;
                     }
                 }
@@ -357,7 +358,7 @@ impl Solver {
         target: usize,
     ) {
         self.node_count += 1;
-        if self.solution_count >= 2 {
+        if self.halted() {
             return;
         }
 
@@ -415,7 +416,7 @@ impl Solver {
         }
 
         for &c in existing_cells {
-            if self.solution_count >= 2 {
+            if self.halted() {
                 return;
             }
             if in_p1[c] || in_p2[c] {

@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 /// Branching constraint state managed by the pair-branching subsystem.
 /// Owned by pair.rs; edge_state.rs truncates on snapshot restore.
+#[derive(Clone)]
 pub(crate) struct PairBranchState {
     /// Manual DIFF constraints accumulated during branching.
     pub(crate) diffs: Vec<(CellId, CellId)>,
@@ -25,6 +26,7 @@ impl PairBranchState {
 
 /// Cell-pair data for rose window puzzles.
 /// Stores rose cells grouped by type for pair-based branching.
+#[derive(Clone)]
 pub(crate) struct CellPairLayer {
     /// Rose cells grouped by type index. rose_by_type[0]=A cells, [1]=B, etc.
     rose_by_type: Vec<Vec<CellId>>,
@@ -357,7 +359,7 @@ impl Solver {
     }
 
     fn branch_compass_flat_inner(&mut self, pairs: &[(CellId, CellId)], idx: usize) {
-        if self.solution_count >= 2 {
+        if self.halted() {
             return;
         }
 
@@ -384,7 +386,7 @@ impl Solver {
             self.restore(snap);
         }
 
-        if self.solution_count >= 2 {
+        if self.halted() {
             return;
         }
 

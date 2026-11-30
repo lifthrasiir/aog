@@ -113,7 +113,7 @@ impl Solver {
     }
 
     fn grouped_place(&mut self, s: &mut GroupedSearch, gi: usize) {
-        if self.solution_count >= 2 {
+        if self.halted() {
             return;
         }
         if gi + 1 == s.groups.len() {
@@ -197,7 +197,7 @@ impl Solver {
             added = added_now;
             s.owner[v] = usize::MAX;
             s.cur.pop();
-            if self.solution_count >= 2 {
+            if self.halted() {
                 break;
             }
         }

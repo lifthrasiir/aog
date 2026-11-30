@@ -31,6 +31,7 @@ pub struct Snapshot {
     pub debug_off_path: bool,
 }
 
+#[derive(Clone)]
 pub struct Solver {
     pub(crate) puzzle: Puzzle,
     pub(crate) grid: Grid,
@@ -95,6 +96,8 @@ pub struct Solver {
     pub(crate) debug_current_prop: &'static str,
     // Debug: inside a tried candidate that disagrees with the known solution
     pub(crate) debug_off_path: bool,
+    /// Set by a concurrent search that finished first: stop searching.
+    pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Solver {
@@ -268,6 +271,7 @@ impl Solver {
             debug_known_solution: Vec::new(),
             debug_current_prop: "init",
             debug_off_path: false,
+            stop: None,
             compass_bounds: Vec::new(),
         };
         s.compass_bounds = s
@@ -441,18 +445,78 @@ impl Solver {
         // with all free polyominoes of the required size (much faster piece-based search)
         self.auto_populate_shape_bank();
 
-        if Self::sat_enabled() {
+        // AOG_NO_SAT: without the SAT backend; AOG_SAT: with it alone.
+        if std::env::var_os("AOG_NO_SAT").is_some() {
+            if self.puzzle.rules.match_all {
+                self.solve_match();
+            } else {
+                self.solve_normal();
+            }
+        } else if Self::sat_only() {
             self.solve_sat();
-        } else if self.puzzle.rules.match_all {
-            self.solve_match();
         } else {
-            self.solve_normal();
+            self.solve_racing_sat();
         }
 
         // Clear the progress line
         progress::Progress::clear_line();
+        if self.solution_count >= 1 {
+            self.report_solution(1, &self.first_edges, &self.first_pieces);
+        }
+        if self.solution_count >= 2 {
+            self.report_solution(2, &self.best_edges, &self.best_pieces);
+        }
 
         self.solution_count
+    }
+
+    /// Run the SAT backend in a thread next to the other methods; whichever
+    /// finishes first stops the other, and its solutions are kept.
+    fn solve_racing_sat(&mut self) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let stop_main = Arc::new(AtomicBool::new(false));
+        let stop_sat = Arc::new(AtomicBool::new(false));
+        let mut twin = self.clone();
+        twin.stop = Some(stop_sat.clone());
+        let signal_main = stop_main.clone();
+        let handle = std::thread::spawn(move || {
+            let finished = twin.solve_sat();
+            if finished {
+                signal_main.store(true, Ordering::Relaxed);
+            }
+            (finished, twin)
+        });
+        self.stop = Some(stop_main.clone());
+        if self.puzzle.rules.match_all {
+            self.solve_match();
+        } else {
+            self.solve_normal();
+        }
+        self.stop = None;
+        stop_sat.store(true, Ordering::Relaxed);
+        let (sat_finished, twin) = handle.join().expect("SAT thread panicked");
+        if sat_finished && stop_main.load(Ordering::Relaxed) {
+            tracing::info!(
+                solutions = twin.solution_count,
+                "SAT backend finished first"
+            );
+            self.solution_count = twin.solution_count;
+            self.first_pieces = twin.first_pieces;
+            self.first_edges = twin.first_edges;
+            self.best_pieces = twin.best_pieces;
+            self.best_edges = twin.best_edges;
+        }
+    }
+
+    /// Whether to stop searching: two solutions are known, or a concurrent
+    /// search has finished.
+    pub(crate) fn halted(&self) -> bool {
+        self.solution_count >= 2
+            || self
+                .stop
+                .as_ref()
+                .is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Watchtower !(value=1) replacement on 4-cell vertices:
@@ -570,7 +634,6 @@ impl Solver {
         self.solution_count += 1;
         self.best_pieces = pieces;
         self.best_edges = self.edges.clone();
-        self.report_solution(self.solution_count);
     }
 
     #[cfg(test)]
@@ -594,8 +657,8 @@ impl Solver {
         &self.grid
     }
 
-    /// Print the current best solution with a header. Called from all search paths.
-    pub(crate) fn report_solution(&self, which: usize) {
+    /// Print a solution with a header, once the search is over.
+    fn report_solution(&self, which: usize, edges: &[EdgeState], pieces: &[Piece]) {
         // Clear the progress line on stderr
         progress::Progress::clear_line();
         let elapsed = self.start_time.elapsed().as_secs_f64();
@@ -607,7 +670,7 @@ impl Solver {
         println!("{}", header);
         print!(
             "{}",
-            crate::formatter::format_solution(&self.grid, &self.best_edges, &self.best_pieces)
+            crate::formatter::format_solution(&self.grid, edges, pieces)
         );
     }
 }

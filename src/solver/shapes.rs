@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 /// Precomputed shape bank data for piece-based search.
 /// Written by shapes.rs/match_solver.rs, read by pieces.rs.
+#[derive(Clone)]
 pub(crate) struct ShapeSearchState {
     /// All distinct orientations for each shape in the bank.
     pub(crate) transforms: Vec<Vec<Vec<(isize, isize)>>>,

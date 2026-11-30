@@ -5,6 +5,7 @@ const PROGRESS_CHECK_RATIO: usize = 100;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 const EMA_ALPHA: f64 = 0.3;
 
+#[derive(Clone)]
 pub(crate) struct Progress {
     lcg_state: u64,
     last_report: Instant,

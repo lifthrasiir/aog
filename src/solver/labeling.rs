@@ -357,7 +357,7 @@ impl Solver {
         mut dom: Vec<u64>,
         started: std::time::Instant,
     ) -> bool {
-        if self.solution_count >= 2 {
+        if self.halted() {
             return true;
         }
         if self.solution_count == 0 && started.elapsed() > TIME_BUDGET {
@@ -395,7 +395,7 @@ impl Solver {
             if !self.labeling_search(lab, next, started) {
                 return false;
             }
-            if self.solution_count >= 2 {
+            if self.halted() {
                 return true;
             }
         }

@@ -14,6 +14,7 @@ use super::Solver;
 use crate::types::*;
 
 /// State and reusable buffers used exclusively within the propagation subsystem.
+#[derive(Clone)]
 pub(crate) struct PropagationState {
     /// Whether any palisade cell clue is present (pre-computed once in new()).
     pub(crate) has_palisade_clue: bool,

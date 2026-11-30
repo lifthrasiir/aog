@@ -57,7 +57,7 @@ impl Solver {
                 if visits > VISIT_BUDGET && self.solution_count == 0 {
                     gave_up = true;
                 }
-                if gave_up || self.solution_count >= 2 || !self.rose_cells_distinct(cur) {
+                if gave_up || self.halted() || !self.rose_cells_distinct(cur) {
                     return (false, false);
                 }
                 if cur.len() == area {

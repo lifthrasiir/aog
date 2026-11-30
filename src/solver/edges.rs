@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 /// Cached data used exclusively by the edge selection heuristic.
 /// Populated by area propagation, consumed by `select_edge` / `prefer_cut_first`.
+#[derive(Clone)]
 pub(crate) struct EdgeSelectionCache {
     /// All edge IDs with any clue (inequality, diff, gemini, delta) — always Cut.
     pub(crate) clue_cut_edges: Vec<EdgeId>,
@@ -380,7 +381,7 @@ impl Solver {
     }
 
     pub(crate) fn backtrack_edges(&mut self) {
-        if self.solution_count >= 2 {
+        if self.halted() {
             return;
         }
 

@@ -65,7 +65,7 @@ impl Solver {
     }
 
     fn place_next_piece(&mut self, adj: &[Vec<CellId>], st: &mut KState) {
-        if self.solution_count >= 2 || st.gave_up {
+        if self.halted() || st.gave_up {
             return;
         }
         let n = self.grid.num_cells();
@@ -97,7 +97,7 @@ impl Solver {
                 {
                     st.gave_up = true;
                 }
-                if st.gave_up || self.solution_count >= 2 || !self.rose_cells_distinct(cur) {
+                if st.gave_up || self.halted() || !self.rose_cells_distinct(cur) {
                     return (false, false);
                 }
                 let mut need: Option<usize> = None;

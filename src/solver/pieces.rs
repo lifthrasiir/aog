@@ -265,7 +265,7 @@ impl Solver {
     }
 
     pub(crate) fn backtrack_pieces(&mut self) {
-        if self.solution_count >= 2 {
+        if self.halted() {
             return;
         }
 
@@ -419,7 +419,7 @@ impl Solver {
                     self.save_solution(pieces);
                 }
                 self.restore(snap);
-                self.solution_count < 2
+                !self.halted()
             });
         }
     }
@@ -621,7 +621,7 @@ impl Solver {
                 self.save_solution(pieces);
             }
             self.restore(snap);
-            self.solution_count < 2
+            !self.halted()
         });
     }
 }

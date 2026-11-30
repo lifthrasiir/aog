@@ -197,7 +197,7 @@ impl Solver {
     }
 
     fn hybrid_search(&mut self, h: &mut Hybrid, active: Vec<(usize, Vec<u32>)>) {
-        if self.solution_count >= 2 {
+        if self.halted() {
             return;
         }
         if active.is_empty() {
@@ -237,7 +237,7 @@ impl Solver {
                 self.hybrid_search(h, next);
             }
             h.unplace();
-            if self.solution_count >= 2 {
+            if self.halted() {
                 return;
             }
         }
@@ -334,7 +334,7 @@ impl Solver {
                 self.save_solution(pieces);
             }
             self.restore(snap);
-            self.solution_count < 2
+            !self.halted()
         });
     }
 }
