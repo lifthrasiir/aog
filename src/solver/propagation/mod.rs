@@ -201,6 +201,15 @@ impl Solver {
                 }
 
                 if !progress {
+                    // Probes leave components describing the last probed
+                    // state (possibly half-built by a failed probe); rebuild
+                    // them so callers such as edge selection see this state.
+                    if !self.comps_fresh() {
+                        self.debug_current_prop = "area_bounds";
+                        if self.propagate_area_bounds()? {
+                            continue;
+                        }
+                    }
                     return Ok(true);
                 }
             }
