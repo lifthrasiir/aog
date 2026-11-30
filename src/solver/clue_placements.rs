@@ -371,11 +371,18 @@ impl Solver {
                     let mut results = Vec::new();
                     let mut truncated = false;
                     let mut found = 0usize;
+                    // Loose compasses can visit far more sets than they match.
+                    let mut visits = 0usize;
+                    let visit_budget = cap.saturating_mul(50);
                     Self::enumerate_connected(
                         &adj,
                         start_cell,
                         &blocked,
                         &mut |cur| {
+                            visits += 1;
+                            if visits > visit_budget {
+                                truncated = true;
+                            }
                             if truncated {
                                 return (false, false);
                             }
