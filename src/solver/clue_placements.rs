@@ -199,6 +199,16 @@ impl Solver {
     /// A piece may contain other clue cells as long as it is consistent with
     /// them (and the puzzle is not solitude).
     pub(crate) fn generate_clue_placements(&self) -> CluePlacements {
+        self.generate_clue_placements_with(None)
+    }
+
+    /// Like `generate_clue_placements`; with `compass_cap`, every compass
+    /// clue is enumerated (however loose) unless it exceeds the cap.
+    pub(crate) fn generate_clue_placements_with(
+        &self,
+        compass_cap: Option<usize>,
+    ) -> CluePlacements {
+        let cap = compass_cap.unwrap_or(Self::MAX_COMPASS_PLACEMENTS);
         let mut placements = Vec::new();
         let n = self.grid.num_cells();
         let num_clues = self.puzzle.cell_clues.len();
@@ -340,7 +350,7 @@ impl Solver {
                     let spec_count = spec.iter().filter(|x| x.is_some()).count();
                     let forces_strip = (compass.e == Some(0) && compass.w == Some(0))
                         || (compass.n == Some(0) && compass.s == Some(0));
-                    if spec_count < 3 && !forces_strip {
+                    if compass_cap.is_none() && spec_count < 3 && !forces_strip {
                         continue;
                     }
                     let blocked = blocked_for(clue_idx, None);
@@ -369,7 +379,7 @@ impl Solver {
                             }
                             if exact {
                                 found += 1;
-                                if found > Self::MAX_COMPASS_PLACEMENTS {
+                                if found > cap {
                                     truncated = true;
                                     return (false, false);
                                 }
@@ -384,6 +394,10 @@ impl Solver {
                             placements = results.len(),
                             "compass clue: too many placements, skipping"
                         );
+                        if compass_cap.is_some() {
+                            // The caller needs every clue enumerated.
+                            break;
+                        }
                         continue;
                     }
                     enumerated[clue_idx] = true;

@@ -24,6 +24,9 @@ impl Solver {
             })
             .sum();
 
+        if self.puzzle.rules.solitude && self.solve_solitude_cover() {
+            return;
+        }
         if !self.puzzle.rules.shape_bank.is_empty() {
             self.prepare_transforms();
             self.shape_search.canonicals =

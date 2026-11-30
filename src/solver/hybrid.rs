@@ -338,3 +338,44 @@ impl Solver {
         });
     }
 }
+
+impl Solver {
+    /// Largest number of placements enumerated for one compass clue when
+    /// trying the solitude exact cover.
+    const SOLITUDE_COMPASS_CAP: usize = 20_000;
+    /// Beyond this many rows, edge search with propagation tends to win.
+    const SOLITUDE_COVER_MAX_ROWS: usize = 20_000;
+
+    /// Solitude: every piece holds exactly one clue cell, so when every
+    /// clue's pieces can be enumerated the pieces are one placement per clue
+    /// that tile the grid exactly. Returns false (having done nothing) when
+    /// some clue cannot be enumerated.
+    pub(crate) fn solve_solitude_cover(&mut self) -> bool {
+        let enumerable = self.puzzle.cell_clues.iter().all(|cl| {
+            matches!(
+                cl,
+                CellClue::Area { .. } | CellClue::Polyomino { .. } | CellClue::Compass { .. }
+            )
+        });
+        // A shape bank (given or automatic) already drives a piece search.
+        if !enumerable
+            || self.puzzle.cell_clues.is_empty()
+            || !self.puzzle.rules.shape_bank.is_empty()
+        {
+            return false;
+        }
+        let cp = self.generate_clue_placements_with(Some(Self::SOLITUDE_COMPASS_CAP));
+        if !cp.enumerated.iter().all(|&e| e) {
+            tracing::info!("solitude cover: some clue not enumerable, falling back");
+            return false;
+        }
+        if cp.placements.len() > Self::SOLITUDE_COVER_MAX_ROWS {
+            tracing::info!(placements = cp.placements.len(), "solitude cover: too many placements");
+            return false;
+        }
+        let dense: Vec<usize> = (0..cp.enumerated.len()).collect();
+        tracing::info!(placements = cp.placements.len(), "solitude exact cover");
+        self.solve_clue_exact_cover(&cp.placements, &dense, dense.len());
+        true
+    }
+}
