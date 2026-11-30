@@ -39,6 +39,8 @@ pub struct Solver {
     /// Bumped whenever an edge becomes Uncut or edges are restored, i.e.
     /// whenever previously built components may have merged or split.
     pub(crate) uncut_epoch: u64,
+    /// Static `(min, max, exact)` area bounds per compass clue (by clue index).
+    pub(crate) compass_bounds: Vec<(usize, Option<usize>, Option<usize>)>,
     pub(crate) is_pre_cut: Vec<bool>,
     pub(crate) eff_min_area: usize,
     pub(crate) eff_max_area: usize,
@@ -210,7 +212,7 @@ impl Solver {
             Vec::new()
         };
 
-        Self {
+        let mut s = Self {
             puzzle,
             grid,
             edges: vec![EdgeState::Unknown; n],
@@ -258,7 +260,18 @@ impl Solver {
             start_time: std::time::Instant::now(),
             debug_known_solution: Vec::new(),
             debug_current_prop: "init",
-        }
+            compass_bounds: Vec::new(),
+        };
+        s.compass_bounds = s
+            .puzzle
+            .cell_clues
+            .iter()
+            .map(|cl| match cl {
+                CellClue::Compass { cell, compass } => s.get_compass_area_bounds(*cell, compass),
+                _ => (0, None, None),
+            })
+            .collect();
+        s
     }
 
     pub fn mark_pre_cut(&mut self, e: EdgeId) {

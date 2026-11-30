@@ -43,6 +43,23 @@ impl Solver {
     /// growth edges, same-area merges, rose window propagation.
     /// Returns the number of components.
     fn build_components(&mut self) -> Result<usize, ()> {
+        // Components only depend on Uncut edges: if none were set or undone
+        // since the last build, reuse ids/cells and redo only what depends
+        // on Cut edges and per-round targets.
+        let num_comp = if self.comps_fresh() {
+            self.curr_comp_sz.len()
+        } else {
+            self.prop.comp_epoch = u64::MAX;
+            let num_comp = self.build_component_cells()?;
+            self.prop.comp_epoch = self.uncut_epoch;
+            num_comp
+        };
+        self.build_component_bounds(num_comp)
+    }
+
+    /// Flood fill over Uncut edges: component ids, sizes, cells, clue and
+    /// rose summaries.
+    fn build_component_cells(&mut self) -> Result<usize, ()> {
         let n = self.grid.num_cells();
         self.prop.comp_buf.fill(usize::MAX);
 
@@ -72,9 +89,6 @@ impl Solver {
             }
         }
 
-        // Stamp before any edge is forced below: Uncut edges forced by this
-        // function make the components stale again.
-        self.prop.comp_epoch = self.uncut_epoch;
         self.curr_comp_id.resize(n, usize::MAX);
         for c in 0..n {
             if self.grid.cell_exists[c] {
@@ -125,7 +139,12 @@ impl Solver {
                 }
             }
         }
+        Ok(num_comp)
+    }
 
+    /// Per-component area bounds, growth edges and the checks and forcings
+    /// that depend on Cut edges. May force edges.
+    fn build_component_bounds(&mut self, num_comp: usize) -> Result<usize, ()> {
         self.curr_target_area.clear();
         self.curr_target_area.resize(num_comp, None);
         self.prop.curr_min_area.clear();
@@ -161,8 +180,8 @@ impl Solver {
                         }
                         target_area = Some(sz);
                         area_count += 1;
-                    } else if let CellClue::Compass { cell, compass } = clue {
-                        let (cmin, cmax, cexact) = self.get_compass_area_bounds(*cell, compass);
+                    } else if let CellClue::Compass { .. } = clue {
+                        let (cmin, cmax, cexact) = self.compass_bounds[clue_idx];
                         if let Some(exact) = cexact {
                             if let Some(prev) = target_area {
                                 if prev != exact {
@@ -1683,7 +1702,7 @@ impl Solver {
         }
     }
 
-    fn get_compass_area_bounds(
+    pub(crate) fn get_compass_area_bounds(
         &self,
         cell: CellId,
         compass: &CompassData,

@@ -6,7 +6,7 @@ use crate::types::{CellId, EdgeId, VertexId};
 ///
 /// `IntoIterator` yields items in order: **north, south, west, east**
 /// (matches the legacy `cell_edges` array ordering: top=0, bottom=1, left=2, right=3).
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct News<T> {
     pub north: T,
     pub south: T,
@@ -66,15 +66,24 @@ pub struct Grid {
     pub rows: usize,
     pub cols: usize,
     pub cell_exists: Vec<bool>,
+    /// Precomputed `edge_cells` (hot in every flood fill).
+    edge_cells_tab: Vec<(CellId, CellId)>,
+    /// Precomputed `cell_edges`.
+    cell_edges_tab: Vec<News<Option<EdgeId>>>,
 }
 
 impl Grid {
     pub fn new(rows: usize, cols: usize, default_exists: bool) -> Self {
-        Self {
+        let mut g = Self {
             rows,
             cols,
             cell_exists: vec![default_exists; rows * cols],
-        }
+            edge_cells_tab: Vec::new(),
+            cell_edges_tab: Vec::new(),
+        };
+        g.edge_cells_tab = (0..g.num_edges()).map(|e| g.compute_edge_cells(e)).collect();
+        g.cell_edges_tab = (0..g.num_cells()).map(|c| g.compute_cell_edges(c)).collect();
+        g
     }
 
     pub fn cell_pos(&self, c: CellId) -> (usize, usize) {
@@ -156,7 +165,12 @@ impl Grid {
     }
 
     /// The two cells adjacent to an edge, sorted: `.0 < .1` (smaller CellId first).
+    #[inline]
     pub fn edge_cells(&self, e: EdgeId) -> (CellId, CellId) {
+        self.edge_cells_tab[e]
+    }
+
+    fn compute_edge_cells(&self, e: EdgeId) -> (CellId, CellId) {
         let (is_h, r, c) = self.decode_edge(e);
         if is_h {
             (self.cell_id(r, c), self.cell_id(r + 1, c))
@@ -260,7 +274,12 @@ impl Grid {
     /// Returns `News<Option<EdgeId>>` with fields `north`, `south`, `west`, `east`.
     /// `None` means the edge is on the grid boundary (no neighbor in that direction).
     /// `IntoIterator` yields `[north, south, west, east]`.
+    #[inline]
     pub fn cell_edges(&self, c: CellId) -> News<Option<EdgeId>> {
+        self.cell_edges_tab[c]
+    }
+
+    fn compute_cell_edges(&self, c: CellId) -> News<Option<EdgeId>> {
         let (r, col) = self.cell_pos(c);
         News {
             north: if r > 0 {

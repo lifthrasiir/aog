@@ -66,6 +66,7 @@ impl Solver {
             self.edges[e] = new_state;
             self.changed.push((e, EdgeState::Unknown));
         }
+        self.uncut_epoch += 1;
 
         let pieces = self.compute_pieces();
         if self.validate(&pieces) {
