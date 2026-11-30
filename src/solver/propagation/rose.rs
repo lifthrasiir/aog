@@ -2,17 +2,93 @@ use super::super::Solver;
 use crate::types::*;
 use crate::uf::ParityUF;
 
+/// Regions of cells connected by non-Cut edges avoiding the cells of some
+/// rose symbols, computed once per symbol mask for the current edge state.
+#[derive(Default)]
+struct RoseRegions {
+    /// (blocked symbol mask, region label per cell, rose types per region)
+    by_mask: Vec<(u8, Vec<u32>, Vec<u8>)>,
+}
+
 impl Solver {
+    /// Same as `reachable_rose_types(ci, mask, None, all)`, answered from region
+    /// labels shared by every component with the same mask.
+    fn reachable_rose_types_cached(&mut self, ci: usize, mask: u8, cache: &mut RoseRegions) -> u8 {
+        let n = self.grid.num_cells();
+        let sym = &self.cell_rose_sym;
+        let blocked = |c: CellId| sym[c] != u8::MAX && mask & (1 << sym[c]) != 0;
+        let idx = match cache.by_mask.iter().position(|(m, _, _)| *m == mask) {
+            Some(i) => i,
+            None => {
+                let mut label = vec![u32::MAX; n];
+                let mut types: Vec<u8> = Vec::new();
+                let mut stack = Vec::new();
+                for start in 0..n {
+                    if !self.grid.cell_exists[start] || blocked(start) || label[start] != u32::MAX {
+                        continue;
+                    }
+                    let id = types.len() as u32;
+                    let mut t = 0u8;
+                    label[start] = id;
+                    stack.push(start);
+                    while let Some(cur) = stack.pop() {
+                        if sym[cur] != u8::MAX {
+                            t |= 1 << sym[cur];
+                        }
+                        for eid in self.grid.cell_edges(cur).into_iter().flatten() {
+                            if self.edges[eid] == EdgeState::Cut {
+                                continue;
+                            }
+                            let (a, b) = self.grid.edge_cells(eid);
+                            let o = if a == cur { b } else { a };
+                            if self.grid.cell_exists[o] && !blocked(o) && label[o] == u32::MAX {
+                                label[o] = id;
+                                stack.push(o);
+                            }
+                        }
+                    }
+                    types.push(t);
+                }
+                cache.by_mask.push((mask, label, types));
+                cache.by_mask.len() - 1
+            }
+        };
+        let (_, label, types) = &cache.by_mask[idx];
+        // The component's own cells, and every region one non-Cut step away.
+        let mut reach = 0u8;
+        for &c in &self.comp_cells[ci] {
+            if sym[c] != u8::MAX {
+                reach |= 1 << sym[c];
+            }
+            if label[c] != u32::MAX {
+                reach |= types[label[c] as usize];
+            }
+            for eid in self.grid.cell_edges(c).into_iter().flatten() {
+                if self.edges[eid] == EdgeState::Cut {
+                    continue;
+                }
+                let (a, b) = self.grid.edge_cells(eid);
+                let o = if a == c { b } else { a };
+                if self.grid.cell_exists[o] && label[o] != u32::MAX {
+                    reach |= types[label[o] as usize];
+                }
+            }
+        }
+        reach
+    }
+
     /// Search from component ci through Uncut+Unknown edges, collect reachable rose types.
     /// If `exclude_rose_mask` is nonzero, cells containing those rose symbols are
     /// treated as blocked (not entered during the search). This gives tighter reachability
     /// estimates because same-type cells must be in different pieces.
     /// If `exclude_e` is Some, that edge is also treated as blocked.
+    /// The search stops early once every type in `wanted` has been reached.
     fn reachable_rose_types(
         &mut self,
         ci: usize,
         exclude_rose_mask: u8,
         exclude_e: Option<EdgeId>,
+        wanted: u8,
     ) -> u8 {
         let n = self.grid.num_cells();
         self.rose_visited[..n].fill(false);
@@ -29,6 +105,9 @@ impl Solver {
         }
 
         while let Some(cur) = self.stack_buf.pop() {
+            if types & wanted == wanted {
+                break;
+            }
             for eid in self.grid.cell_edges(cur).into_iter().flatten() {
                 if let Some(ex) = exclude_e {
                     if eid == ex {
@@ -122,7 +201,8 @@ impl Solver {
                 }
 
                 for e in unknown_edges {
-                    let reachable_without = self.reachable_rose_types(ci, comp_rose, Some(e));
+                    let reachable_without =
+                        self.reachable_rose_types(ci, comp_rose, Some(e), missing);
                     if (reachable_without & missing) != missing {
                         if !self.set_edge(e, EdgeState::Uncut) {
                             self.prop.growing_list = growing_list;
@@ -138,6 +218,7 @@ impl Solver {
 
         // --- Phase 2: Two-level restricted reachability + single-growth-edge forcing ---
         {
+            let mut regions = RoseRegions::default();
             let growing_list = std::mem::take(&mut self.prop.growing_list);
             for &ci in &growing_list {
                 let comp_rose = comp_rose_arr[ci];
@@ -150,7 +231,7 @@ impl Solver {
                 // Only search for components missing exactly 1 type (most likely to fail,
                 // and a single search is cheap). Skip 2+ missing types (well-connected, unlikely to fail).
                 if missing.count_ones() == 1 {
-                    let reachable = self.reachable_rose_types(ci, comp_rose, None);
+                    let reachable = self.reachable_rose_types_cached(ci, comp_rose, &mut regions);
                     if (reachable & missing) != missing {
                         self.prop.growing_list = growing_list;
                         return Err(());
