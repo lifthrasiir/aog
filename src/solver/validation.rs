@@ -265,16 +265,22 @@ impl Solver {
                 CellClue::Palisade { cell, kind } => {
                     let mut num_cut = 0usize;
                     let mut cut_mask = 0u8;
+                    // Bit k must follow News::into_array order (see pattern_at_rotation);
+                    // edges outside the grid count as split.
                     for (k, eid) in self
                         .grid
                         .cell_edges(*cell)
+                        .into_array()
                         .into_iter()
-                        .flatten()
                         .enumerate()
                     {
-                        let (c1, c2) = self.grid.edge_cells(eid);
-                        let is_boundary = !self.grid.cell_exists[c1] || !self.grid.cell_exists[c2];
-                        if is_boundary || self.edges[eid] == EdgeState::Cut {
+                        let is_cut = eid.map_or(true, |eid| {
+                            let (c1, c2) = self.grid.edge_cells(eid);
+                            !self.grid.cell_exists[c1]
+                                || !self.grid.cell_exists[c2]
+                                || self.edges[eid] == EdgeState::Cut
+                        });
+                        if is_cut {
                             num_cut += 1;
                             cut_mask |= 1 << k;
                         }
@@ -470,5 +476,34 @@ mod tests {
         let pieces = s.compute_pieces();
         assert_eq!(pieces.len(), 4);
         assert!(pieces.iter().all(|p| p.area == 1));
+    }
+
+    /// The outer grid border counts as a split edge for palisades.
+    fn corner_palisade_valid(clue: &str) -> bool {
+        let input = format!(
+            "\
++----+---+
+| {clue} . _ |
++ .  + . +
+| _  . _ |
++----+---+
+"
+        );
+        let mut s = make_solver(&input);
+        for e in 0..s.grid.num_edges() {
+            if s.edges[e] == EdgeState::Unknown {
+                s.edges[e] = EdgeState::Uncut;
+            }
+        }
+        let pieces = s.compute_pieces();
+        s.validate(&pieces)
+    }
+
+    #[test]
+    fn palisade_on_outer_border() {
+        // a1 has the border on its north and west, and uncut edges elsewhere.
+        assert!(corner_palisade_valid("p2"));
+        assert!(!corner_palisade_valid("p0"));
+        assert!(!corner_palisade_valid("p="));
     }
 }
