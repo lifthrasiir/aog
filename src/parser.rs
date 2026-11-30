@@ -449,20 +449,11 @@ impl Parser {
                 cell: cid,
                 value: content.parse().unwrap(),
             });
-        } else if content.len() == 1 {
-            let ch = content.as_bytes()[0];
-            if (b'A'..=b'E').contains(&ch) {
-                self.puzzle.cell_clues.push(CellClue::Rose {
-                    cell: cid,
-                    symbol: (ch - b'A'),
-                });
-            } else if (b'F'..=b'Z').contains(&ch) {
-                if let Some(shape) = polyomino::get_named_shape(content) {
-                    self.puzzle
-                        .cell_clues
-                        .push(CellClue::Polyomino { cell: cid, shape });
-                }
-            }
+        } else if content.len() == 1 && (b'A'..=b'E').contains(&content.as_bytes()[0]) {
+            self.puzzle.cell_clues.push(CellClue::Rose {
+                cell: cid,
+                symbol: (content.as_bytes()[0] - b'A'),
+            });
         } else if content.starts_with('p') {
             if let Some(kind) = Self::parse_palistr(content) {
                 self.puzzle
@@ -1209,6 +1200,50 @@ cell a1 poly
             panic!("expected Polyomino");
         };
         assert_eq!(shape.cells.len(), 4); // T tetromino via multiline
+    }
+
+    #[test]
+    fn empty_compass_clue_from_cell() {
+        let p = parse_str(
+            "\
++---+---+
+| c . _ |
++ . + . +
+| _ . _ |
++---+---+
+",
+        )
+        .unwrap();
+        assert!(p.puzzle.cell_clues.iter().any(|cl| matches!(
+            cl,
+            CellClue::Compass {
+                compass: CompassData {
+                    n: None,
+                    e: None,
+                    w: None,
+                    s: None
+                },
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn monomino_clue_from_cell() {
+        let p = parse_str(
+            "+---+---+
+| o . _ |
++ . + . +
+| _ . _ |
++---+---+
+",
+        )
+        .unwrap();
+        assert!(p
+            .puzzle
+            .cell_clues
+            .iter()
+            .any(|cl| matches!(cl, CellClue::Polyomino { shape, .. } if shape.cells.len() == 1)));
     }
 
     #[test]
