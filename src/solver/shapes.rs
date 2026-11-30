@@ -75,10 +75,10 @@ impl Solver {
     }
 
     /// General: free polyominoes for all sizes in [eff_min_area, eff_max_area],
-    /// capped at 5, or at 8 when every piece has the same size (369 octominoes).
+    /// capped at 5, or at 9 when every piece has the same size (1285 nonominoes).
     fn populate_general(&mut self) {
         let cap = if self.eff_min_area == self.eff_max_area {
-            8
+            9
         } else {
             5
         };
