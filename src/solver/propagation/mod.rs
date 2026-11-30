@@ -35,9 +35,9 @@ pub(crate) struct PropagationState {
     pub(crate) comp_rose: Vec<u8>,
     /// Pre-computed indices into puzzle.cell_clues for compass clues with existing cells.
     pub(crate) compass_clue_indices: Vec<usize>,
-    /// Reusable BFS buffer for component traversal.
+    /// Reusable buffer for component traversal.
     pub(crate) comp_buf: Vec<usize>,
-    /// Secondary reusable BFS buffer (ID mapping etc.).
+    /// Secondary reusable traversal buffer (ID mapping etc.).
     pub(crate) comp_buf2: Vec<usize>,
     /// Precomputed list of growing component indices (populated by build_components).
     pub(crate) growing_list: Vec<usize>,

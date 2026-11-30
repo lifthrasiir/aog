@@ -3,12 +3,12 @@ use crate::types::*;
 use crate::uf::ParityUF;
 
 impl Solver {
-    /// BFS from component ci through Uncut+Unknown edges, collect reachable rose types.
+    /// Search from component ci through Uncut+Unknown edges, collect reachable rose types.
     /// If `exclude_rose_mask` is nonzero, cells containing those rose symbols are
-    /// treated as blocked (not entered during BFS). This gives tighter reachability
+    /// treated as blocked (not entered during the search). This gives tighter reachability
     /// estimates because same-type cells must be in different pieces.
     /// If `exclude_e` is Some, that edge is also treated as blocked.
-    fn bfs_reachable_rose_types(
+    fn reachable_rose_types(
         &mut self,
         ci: usize,
         exclude_rose_mask: u8,
@@ -19,16 +19,16 @@ impl Solver {
         let mut types: u8 = 0;
         let sym = &self.cell_rose_sym;
 
-        self.q_buf.clear();
+        self.stack_buf.clear();
         for &c in &self.comp_cells[ci] {
             self.rose_visited[c] = true;
-            self.q_buf.push(c);
+            self.stack_buf.push(c);
             if sym[c] != u8::MAX {
                 types |= 1 << sym[c];
             }
         }
 
-        while let Some(cur) = self.q_buf.pop() {
+        while let Some(cur) = self.stack_buf.pop() {
             for eid in self.grid.cell_edges(cur).into_iter().flatten() {
                 if let Some(ex) = exclude_e {
                     if eid == ex {
@@ -50,7 +50,7 @@ impl Solver {
                     continue;
                 }
                 self.rose_visited[other] = true;
-                self.q_buf.push(other);
+                self.stack_buf.push(other);
                 if sym[other] != u8::MAX {
                     types |= 1 << sym[other];
                 }
@@ -122,7 +122,7 @@ impl Solver {
                 }
 
                 for e in unknown_edges {
-                    let reachable_without = self.bfs_reachable_rose_types(ci, comp_rose, Some(e));
+                    let reachable_without = self.reachable_rose_types(ci, comp_rose, Some(e));
                     if (reachable_without & missing) != missing {
                         if !self.set_edge(e, EdgeState::Uncut) {
                             self.prop.growing_list = growing_list;
@@ -147,10 +147,10 @@ impl Solver {
                 }
 
                 // Level 1: basic restricted reachability
-                // Only run BFS for components missing exactly 1 type (most likely to fail,
-                // and single BFS is cheap). Skip 2+ missing types (well-connected, unlikely to fail).
+                // Only search for components missing exactly 1 type (most likely to fail,
+                // and a single search is cheap). Skip 2+ missing types (well-connected, unlikely to fail).
                 if missing.count_ones() == 1 {
-                    let reachable = self.bfs_reachable_rose_types(ci, comp_rose, None);
+                    let reachable = self.reachable_rose_types(ci, comp_rose, None);
                     if (reachable & missing) != missing {
                         self.prop.growing_list = growing_list;
                         return Err(());

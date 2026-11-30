@@ -13,8 +13,8 @@ pub(crate) struct PairBranchState {
     pub(crate) sames: Vec<(CellId, CellId)>,
     /// Fast-lookup set for manual SAME pairs.
     pub(crate) same_set: HashSet<(CellId, CellId)>,
-    /// Reusable BFS parent buffer for path-finding.
-    pub(crate) bfs_prev: Vec<Option<(CellId, EdgeId)>>,
+    /// Reusable parent buffer for path-finding (DFS tree, not shortest paths).
+    pub(crate) path_prev: Vec<Option<(CellId, EdgeId)>>,
 }
 
 impl PairBranchState {
@@ -24,7 +24,7 @@ impl PairBranchState {
             diff_set: HashSet::new(),
             sames: Vec::new(),
             same_set: HashSet::new(),
-            bfs_prev: Vec::new(),
+            path_prev: Vec::new(),
         }
     }
 }
@@ -104,17 +104,17 @@ impl Solver {
 
     // --- Pair-based branching methods ---
 
-    /// BFS from c1 through Uncut+Unknown edges to find c2.
-    /// Fills self.pair_branch.bfs_prev with path reconstruction data.
-    pub(crate) fn bfs_path(&mut self, c1: CellId, c2: CellId) -> bool {
+    /// Depth-first search from c1 through Uncut+Unknown edges to find c2.
+    /// Fills self.pair_branch.path_prev with path reconstruction data.
+    pub(crate) fn find_path(&mut self, c1: CellId, c2: CellId) -> bool {
         let n = self.grid.num_cells();
         self.rose_visited[..n].fill(false);
-        self.pair_branch.bfs_prev.resize(n, None);
+        self.pair_branch.path_prev.resize(n, None);
         self.rose_visited[c1] = true;
-        self.q_buf.clear();
-        self.q_buf.push(c1);
+        self.stack_buf.clear();
+        self.stack_buf.push(c1);
 
-        while let Some(cur) = self.q_buf.pop() {
+        while let Some(cur) = self.stack_buf.pop() {
             if cur == c2 {
                 return true;
             }
@@ -128,25 +128,26 @@ impl Solver {
                     continue;
                 }
                 self.rose_visited[other] = true;
-                self.pair_branch.bfs_prev[other] = Some((cur, eid));
-                self.q_buf.push(other);
+                self.pair_branch.path_prev[other] = Some((cur, eid));
+                self.stack_buf.push(other);
             }
         }
         false
     }
 
     /// Branch: force c1 and c2 into the same piece.
-    /// BFS from c1 to c2 through Uncut+Unknown, set all Unknown edges on path to Uncut.
+    /// Find some path from c1 to c2 through Uncut+Unknown (not necessarily
+    /// the shortest) and set all Unknown edges on it to Uncut.
     pub(crate) fn branch_pair_same(&mut self, c1: CellId, c2: CellId) -> Result<(), ()> {
         if self.curr_comp_id[c1] == self.curr_comp_id[c2] {
             return Ok(());
         }
-        if !self.bfs_path(c1, c2) {
+        if !self.find_path(c1, c2) {
             return Err(());
         }
         let mut cur = c2;
         while cur != c1 {
-            if let Some((prev, eid)) = self.pair_branch.bfs_prev[cur] {
+            if let Some((prev, eid)) = self.pair_branch.path_prev[cur] {
                 if self.edges[eid] == EdgeState::Unknown {
                     if !self.set_edge(eid, EdgeState::Uncut) {
                         return Err(());
@@ -230,17 +231,17 @@ impl Solver {
                 }
             }
 
-            // BFS from compass cell through Unknown+Uncut edges
+            // DFS from compass cell through Unknown+Uncut edges
             self.rose_visited[..n].fill(false);
-            self.pair_branch.bfs_prev.resize(n, None);
+            self.pair_branch.path_prev.resize(n, None);
             self.rose_visited[compass_cell] = true;
-            self.q_buf.clear();
-            self.q_buf.push(compass_cell);
+            self.stack_buf.clear();
+            self.stack_buf.push(compass_cell);
 
             let mut seen_comps = vec![false; num_comp];
             seen_comps[ci_compass] = true;
 
-            while let Some(cur) = self.q_buf.pop() {
+            while let Some(cur) = self.stack_buf.pop() {
                 let cur_ci = self.curr_comp_id[cur];
 
                 if cur_ci != ci_compass && cur_ci < num_comp && !seen_comps[cur_ci] {
@@ -255,7 +256,7 @@ impl Solver {
                         let mut dist = 0usize;
                         let mut tmp = cur;
                         while tmp != compass_cell {
-                            if let Some((p, _)) = self.pair_branch.bfs_prev[tmp] {
+                            if let Some((p, _)) = self.pair_branch.path_prev[tmp] {
                                 dist += 1;
                                 tmp = p;
                             } else {
@@ -265,7 +266,7 @@ impl Solver {
                         }
 
                         // Only allow directly-adjacent components (dist == 1).
-                        // For dist > 1, the BFS path passes through intermediate
+                        // For dist > 1, the DFS path passes through intermediate
                         // components; forcing the entire path merges them all,
                         // which can cause false contradictions in SAME branch.
                         if dist != 1 {
@@ -364,7 +365,7 @@ impl Solver {
                     }
                 }
 
-                // Expand BFS
+                // Expand DFS
                 for eid in self.grid.cell_edges(cur).into_iter().flatten() {
                     if self.edges[eid] == EdgeState::Cut {
                         continue;
@@ -375,8 +376,8 @@ impl Solver {
                         continue;
                     }
                     self.rose_visited[other] = true;
-                    self.pair_branch.bfs_prev[other] = Some((cur, eid));
-                    self.q_buf.push(other);
+                    self.pair_branch.path_prev[other] = Some((cur, eid));
+                    self.stack_buf.push(other);
                 }
             }
         }
@@ -431,10 +432,10 @@ impl Solver {
 
         let (compass_cell, target_cell) = pairs[idx];
 
-        // SAME branch: force via BFS path (dist==1 → single boundary edge forced).
+        // SAME branch: force via a found path (meant to be the single boundary edge).
         {
             let snap = self.snapshot();
-            self.debug_current_prop = "flat_compass_same_bfs";
+            self.debug_current_prop = "flat_compass_same";
             if self.branch_pair_same(compass_cell, target_cell).is_ok()
                 && self.propagate().is_ok()
             {
@@ -448,11 +449,11 @@ impl Solver {
         }
 
         // DIFF branch: always try when SAME was explored (regardless of propagation
-        // result) or when BFS found no path (SAME provably impossible).
-        // Previously this was skipped when bfs_ok && !same_prop_ok, but that caused
-        // the solver to miss solutions where the pair is genuinely DIFF — BFS finding
-        // a physical path does not mean SAME is correct, and skipping DIFF loses
-        // completeness.
+        // result) or when no path was found (SAME provably impossible).
+        // Previously this was skipped when a path was found but SAME failed to
+        // propagate, which missed solutions where the pair is genuinely DIFF:
+        // finding a physical path does not mean SAME is correct, and skipping
+        // DIFF loses completeness.
         {
             let snap = self.snapshot();
             self.debug_current_prop = "flat_compass_diff";
@@ -505,7 +506,7 @@ impl Solver {
 
     /// Select the best rose cell pair to branch on, if any pair scores
     /// higher than the given edge_score threshold.
-    /// Uses a single BFS per type-0 rose cell to find cross-type pairs cheaply.
+    /// Uses a single DFS per type-0 rose cell to find cross-type pairs cheaply.
     pub(crate) fn select_rose_pair(&mut self, edge_score: i32) -> Option<(CellId, CellId)> {
         let pl = self.pair_layer.as_ref()?;
         if self.curr_comp_id.is_empty() {
@@ -539,18 +540,18 @@ impl Solver {
         let mut best_pair: Option<(CellId, CellId)> = None;
         let mut best_pair_score: i32 = edge_score;
 
-        // Only BFS from type-0 cells (each pair (T0, Tx) is covered once)
+        // Only search from type-0 cells (each pair (T0, Tx) is covered once)
         for &c1 in &rose_by_type[0] {
             let ci1 = self.curr_comp_id[c1];
 
-            // BFS from c1 through Uncut+Unknown, excluding type-0 cells
+            // DFS from c1 through Uncut+Unknown, excluding type-0 cells
             self.rose_visited[..n].fill(false);
-            self.pair_branch.bfs_prev.resize(n, None);
+            self.pair_branch.path_prev.resize(n, None);
             self.rose_visited[c1] = true;
-            self.q_buf.clear();
-            self.q_buf.push(c1);
+            self.stack_buf.clear();
+            self.stack_buf.push(c1);
 
-            while let Some(cur) = self.q_buf.pop() {
+            while let Some(cur) = self.stack_buf.pop() {
                 let cur_sym = sym[cur];
 
                 // Skip type-0 cells (must be DIFF by rose rule)
@@ -568,7 +569,7 @@ impl Solver {
                         let mut dist = 0usize;
                         let mut tmp = cur;
                         while tmp != c1 {
-                            if let Some((p, _)) = self.pair_branch.bfs_prev[tmp] {
+                            if let Some((p, _)) = self.pair_branch.path_prev[tmp] {
                                 dist += 1;
                                 tmp = p;
                             } else {
@@ -598,7 +599,7 @@ impl Solver {
                     }
                 }
 
-                // Expand BFS
+                // Expand DFS
                 for eid in self.grid.cell_edges(cur).into_iter().flatten() {
                     if self.edges[eid] == EdgeState::Cut {
                         continue;
@@ -609,8 +610,8 @@ impl Solver {
                         continue;
                     }
                     self.rose_visited[other] = true;
-                    self.pair_branch.bfs_prev[other] = Some((cur, eid));
-                    self.q_buf.push(other);
+                    self.pair_branch.path_prev[other] = Some((cur, eid));
+                    self.stack_buf.push(other);
                 }
             }
         }

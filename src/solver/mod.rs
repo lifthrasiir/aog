@@ -57,7 +57,7 @@ pub struct Solver {
     pub(crate) curr_comp_sz: Vec<usize>,
     pub(crate) curr_target_area: Vec<Option<usize>>,
     // Reusable buffers shared outside propagation
-    pub(crate) q_buf: Vec<usize>,
+    pub(crate) stack_buf: Vec<usize>,
     pub(crate) can_grow_buf: Vec<bool>,
     pub(crate) prop: propagation::PropagationState,
     pub(crate) match_coupled: match_coupled::MatchCoupledState,
@@ -69,7 +69,7 @@ pub struct Solver {
     pub(crate) rose_bits_all: u8,
     // Pre-computed rose symbol per cell (u8::MAX = no rose symbol, static)
     pub(crate) cell_rose_sym: Vec<u8>,
-    // Reusable BFS buffers for rose propagation
+    // Reusable traversal buffers for rose propagation
     pub(crate) rose_visited: Vec<bool>,
     // Cells per component (populated by build_components, used by sub-propagators)
     pub(crate) comp_cells: Vec<Vec<CellId>>,
@@ -235,7 +235,7 @@ impl Solver {
             curr_comp_id: Vec::new(),
             curr_comp_sz: Vec::new(),
             curr_target_area: Vec::new(),
-            q_buf: Vec::with_capacity(nc),
+            stack_buf: Vec::with_capacity(nc),
             can_grow_buf: Vec::new(),
             prop: propagation::PropagationState::new(
                 has_palisade_clue,

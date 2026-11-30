@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 impl Solver {
     /// Compute an upper bound on the maximum possible final size for a component.
     /// If the component has a target area, returns that exactly.
-    /// Otherwise, BFS through all non-Cut edges to find the total reachable cell
+    /// Otherwise, search through all non-Cut edges to find the total reachable cell
     /// count (i.e. the size if all Unknown edges were Uncut), capped at local max area.
     /// This is always a true upper bound: the component can never grow beyond this.
     fn growth_potential(&mut self, ci: usize) -> usize {
@@ -14,14 +14,14 @@ impl Solver {
         }
         let n = self.grid.num_cells();
         self.rose_visited[..n].fill(false);
-        self.q_buf.clear();
+        self.stack_buf.clear();
         let mut reachable = 0usize;
         for &c in &self.comp_cells[ci] {
             self.rose_visited[c] = true;
-            self.q_buf.push(c);
+            self.stack_buf.push(c);
             reachable += 1;
         }
-        while let Some(cur) = self.q_buf.pop() {
+        while let Some(cur) = self.stack_buf.pop() {
             for eid in self.grid.cell_edges(cur).into_iter().flatten() {
                 if self.edges[eid] == EdgeState::Cut {
                     continue;
@@ -32,7 +32,7 @@ impl Solver {
                     continue;
                 }
                 self.rose_visited[other] = true;
-                self.q_buf.push(other);
+                self.stack_buf.push(other);
                 reachable += 1;
             }
         }
@@ -1472,13 +1472,13 @@ impl Solver {
                 continue;
             }
 
-            // BFS through non-Cut edges, skipping sealed cells
+            // Search through non-Cut edges, skipping sealed cells
             let mut region_size = 0usize;
             let mut region_max_min = 0usize;
-            self.q_buf.clear();
-            self.q_buf.push(c);
+            self.stack_buf.clear();
+            self.stack_buf.push(c);
             self.prop.comp_buf[c] = 0;
-            while let Some(cur) = self.q_buf.pop() {
+            while let Some(cur) = self.stack_buf.pop() {
                 region_size += 1;
                 let cur_ci = self.curr_comp_id[cur];
                 if cur_ci < num_comp && cur_ci < self.prop.curr_min_area.len() {
@@ -1498,7 +1498,7 @@ impl Solver {
                         continue;
                     }
                     self.prop.comp_buf[other] = 0;
-                    self.q_buf.push(other);
+                    self.stack_buf.push(other);
                 }
             }
 
@@ -1632,9 +1632,6 @@ impl Solver {
                 .all(|cl| matches!(cl, CellClue::Compass { .. }))
     }
 
-    /// Check if two cells can be connected via Uncut+Unknown edges (BFS).
-    /// Used to verify sames constraints: if no path exists, the SAME
-    /// constraint can never be satisfied.
     /// Unknown edges that every Uncut+Unknown path from `c1` to `c2` passes
     /// through, or None when no such path exists.
     fn same_pair_bridges(&mut self, c1: CellId, c2: CellId) -> Option<Vec<EdgeId>> {
@@ -1658,16 +1655,16 @@ impl Solver {
     ) -> Option<Vec<EdgeId>> {
         let n = self.grid.num_cells();
         self.rose_visited[..n].fill(false);
-        self.pair_branch.bfs_prev.resize(n, None);
+        self.pair_branch.path_prev.resize(n, None);
         self.rose_visited[c1] = true;
-        self.q_buf.clear();
-        self.q_buf.push(c1);
-        while let Some(cur) = self.q_buf.pop() {
+        self.stack_buf.clear();
+        self.stack_buf.push(c1);
+        while let Some(cur) = self.stack_buf.pop() {
             if cur == c2 {
                 let mut path = Vec::new();
                 let mut at = c2;
                 while at != c1 {
-                    let (prev, e) = self.pair_branch.bfs_prev[at]?;
+                    let (prev, e) = self.pair_branch.path_prev[at]?;
                     path.push(e);
                     at = prev;
                 }
@@ -1683,8 +1680,8 @@ impl Solver {
                     continue;
                 }
                 self.rose_visited[other] = true;
-                self.pair_branch.bfs_prev[other] = Some((cur, eid));
-                self.q_buf.push(other);
+                self.pair_branch.path_prev[other] = Some((cur, eid));
+                self.stack_buf.push(other);
             }
         }
         None
@@ -1692,9 +1689,9 @@ impl Solver {
 
     pub(crate) fn flood_fill_decided(&mut self, start: CellId) {
         self.prop.comp_buf[start] = start;
-        self.q_buf.clear();
-        self.q_buf.push(start);
-        while let Some(cur) = self.q_buf.pop() {
+        self.stack_buf.clear();
+        self.stack_buf.push(start);
+        while let Some(cur) = self.stack_buf.pop() {
             for eid in self.grid.cell_edges(cur).into_iter().flatten() {
                 let (c1, c2) = self.grid.edge_cells(eid);
                 let other = if c1 == cur { c2 } else { c1 };
@@ -1703,7 +1700,7 @@ impl Solver {
                 }
                 if self.edges[eid] == EdgeState::Uncut {
                     self.prop.comp_buf[other] = start;
-                    self.q_buf.push(other);
+                    self.stack_buf.push(other);
                 }
             }
         }

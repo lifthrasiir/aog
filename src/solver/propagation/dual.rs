@@ -117,14 +117,14 @@ impl Solver {
             }
             cc_of[ci] = num_cc;
             let mut size = 0usize;
-            self.q_buf.clear();
-            self.q_buf.push(ci);
-            while let Some(cur) = self.q_buf.pop() {
+            self.stack_buf.clear();
+            self.stack_buf.push(ci);
+            while let Some(cur) = self.stack_buf.pop() {
                 size += self.curr_comp_sz[cur];
                 for &(next, _) in &adj[cur] {
                     if cc_of[next] == usize::MAX {
                         cc_of[next] = num_cc;
-                        self.q_buf.push(next);
+                        self.stack_buf.push(next);
                     }
                 }
             }
