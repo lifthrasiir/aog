@@ -338,10 +338,23 @@ impl Solver {
         }
 
         let placements = self.generate_placements(&cell_min, &cell_max);
-        let mut dlx = Dlx::new(num_cells);
+        // Mismatch: one secondary column per shape, so DLX never places a
+        // shape twice instead of leaving that to the final validation.
+        let mut shape_col: std::collections::HashMap<&Shape, usize> =
+            std::collections::HashMap::new();
+        if self.puzzle.rules.mismatch {
+            for p in &placements {
+                let next = num_cells + shape_col.len();
+                shape_col.entry(&p.canonical).or_insert(next);
+            }
+        }
+        let mut dlx = Dlx::with_secondary(num_cells, shape_col.len());
         for (i, p) in placements.iter().enumerate() {
             let mut cols: Vec<usize> = p.cells.iter().map(|&c| cell_to_col[c]).collect();
             cols.sort();
+            if let Some(&sc) = shape_col.get(&p.canonical) {
+                cols.push(sc);
+            }
             dlx.add_row(i, &cols);
         }
 

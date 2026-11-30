@@ -19,6 +19,15 @@ pub struct Dlx {
 impl Dlx {
     /// Create a new DLX structure with `num_cols` primary columns.
     pub fn new(num_cols: usize) -> Self {
+        Self::with_secondary(num_cols, 0)
+    }
+
+    /// Create a DLX structure with `primary` columns that must be covered
+    /// exactly once, followed by `secondary` columns that may be covered at
+    /// most once (Knuth's secondary columns: left out of the header list, so
+    /// never chosen, but still covered by the rows that use them).
+    pub fn with_secondary(primary: usize, secondary: usize) -> Self {
+        let num_cols = primary + secondary;
         let n = num_cols + 1; // root (0) + column headers (1..=num_cols)
         let mut left = vec![0usize; n];
         let mut right = vec![0usize; n];
@@ -29,10 +38,16 @@ impl Dlx {
         let row_id = vec![0usize; n];
         let size = vec![0usize; n];
 
-        // Circular doubly-linked header list: root ↔ col1 ↔ … ↔ colN ↔ root
+        // Circular doubly-linked header list: root ↔ col1 ↔ … ↔ colP ↔ root,
+        // with each secondary header linked only to itself.
         for i in 0..n {
-            left[i] = if i == 0 { num_cols } else { i - 1 };
-            right[i] = if i == num_cols { 0 } else { i + 1 };
+            if i > primary {
+                left[i] = i;
+                right[i] = i;
+            } else {
+                left[i] = if i == 0 { primary } else { i - 1 };
+                right[i] = if i == primary { 0 } else { i + 1 };
+            }
         }
 
         Dlx {
@@ -216,5 +231,37 @@ impl Dlx {
 
         self.uncover(c);
         cont
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_solutions(dlx: &mut Dlx) -> Vec<Vec<usize>> {
+        let mut out = Vec::new();
+        dlx.search(&mut Vec::new(), &mut |s: &[usize]| {
+            let mut s = s.to_vec();
+            s.sort();
+            out.push(s);
+            true
+        });
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn secondary_columns_are_used_at_most_once() {
+        // Primary columns 0 and 1 must be covered; column 2 is secondary.
+        // Rows 0 and 1 both use column 2, so they cannot appear together.
+        let mut dlx = Dlx::with_secondary(2, 1);
+        dlx.add_row(0, &[0, 2]);
+        dlx.add_row(1, &[1, 2]);
+        dlx.add_row(2, &[1]);
+        dlx.add_row(3, &[0]);
+        assert_eq!(
+            all_solutions(&mut dlx),
+            vec![vec![0, 2], vec![1, 3], vec![2, 3]]
+        );
     }
 }
