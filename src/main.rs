@@ -523,6 +523,22 @@ shape bank T L
     }
 
     #[test]
+    fn non_boxy_allows_pieces_larger_than_the_enumerated_bank() {
+        // The only piece is a non-rectangular 11-omino (c4 is missing).
+        let (count, _) = solve_input(
+            "non-boxy\n\
+             +---+---+---+---+\n\
+             |11 . _ . _ . _ |\n\
+             + . + . + . + . +\n\
+             | _ . _ . _ . _ |\n\
+             + . + . + . +---+\n\
+             | _ . _ . _ |   |\n\
+             +---+---+---+---+\n",
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn no_solution_when_impossible() {
         // 1x2 grid, minimum 4 → impossible
         let (count, output) = solve_input(

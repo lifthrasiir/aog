@@ -132,10 +132,11 @@ impl Solver {
         );
     }
 
-    /// Non-boxy: free polyominoes with rectangular ones filtered out.
+    /// Non-boxy: free polyominoes with rectangular ones filtered out, capped
+    /// at 8. A bank is a hard constraint, so larger pieces get none.
     fn populate_non_boxy(&mut self) {
-        let max_size = self.eff_max_area.min(8);
-        if max_size < self.eff_min_area || self.eff_min_area < 1 {
+        let max_size = self.eff_max_area;
+        if max_size > 8 || max_size < self.eff_min_area || self.eff_min_area < 1 {
             return;
         }
         let mut seen: HashSet<Vec<(i32, i32)>> = HashSet::new();
