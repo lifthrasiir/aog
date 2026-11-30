@@ -442,6 +442,18 @@ shape bank T L
     }
 
     #[test]
+    fn area_pieces_may_contain_rose_cells() {
+        let (count, _) = solve_input(
+            "+---+---+---+\n\
+             | 3 . A . _ |\n\
+             + . + . + . +\n\
+             | _ . A . 3 |\n\
+             +---+---+---+\n",
+        );
+        assert!(count >= 1);
+    }
+
+    #[test]
     fn no_solution_when_impossible() {
         // 1x2 grid, minimum 4 → impossible
         let (count, output) = solve_input(

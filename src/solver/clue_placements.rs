@@ -1,284 +1,254 @@
 use super::Solver;
 use crate::polyomino::{self, canonical, Rotation};
 use crate::types::*;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
+
+/// Placements of the pieces containing individual cell clues.
+pub(crate) struct CluePlacements {
+    /// `(clue index, piece)`; the piece always contains the clue cell.
+    pub placements: Vec<(usize, Piece)>,
+    /// `enumerated[i]` is true if every possible piece containing clue `i` is
+    /// listed in `placements`.
+    pub enumerated: Vec<bool>,
+}
+
+/// Counts of piece cells strictly north, south, east and west of `center`.
+fn compass_counts(
+    pos: impl Fn(CellId) -> (usize, usize),
+    cells: &[CellId],
+    center: CellId,
+) -> [usize; 4] {
+    let (cr, cc) = pos(center);
+    let mut counts = [0usize; 4];
+    for &c in cells {
+        let (r, col) = pos(c);
+        counts[0] += (r < cr) as usize;
+        counts[1] += (r > cr) as usize;
+        counts[2] += (col > cc) as usize;
+        counts[3] += (col < cc) as usize;
+    }
+    counts
+}
+
+fn compass_spec(compass: &CompassData) -> [Option<usize>; 4] {
+    [compass.n, compass.s, compass.e, compass.w]
+}
 
 impl Solver {
     const MAX_COMPASS_PLACEMENTS: usize = 2000;
 
-    pub(crate) fn generate_all_polyominoes(
-        &self,
-        start: CellId,
-        size: usize,
-        clue_at: &[Option<usize>],
-        results: &mut Vec<Vec<CellId>>,
-    ) {
-        let mut current = vec![start];
-        let mut candidates = BTreeSet::new();
-        for eid in self.grid.cell_edges(start).into_iter().flatten() {
-            if self.is_pre_cut[eid] {
+    /// Adjacency over existing cells that does not cross pre-cut edges.
+    pub(crate) fn placement_adjacency(&self) -> Vec<Vec<CellId>> {
+        let n = self.grid.num_cells();
+        let mut adj = vec![Vec::new(); n];
+        for (c, list) in adj.iter_mut().enumerate() {
+            if !self.grid.cell_exists[c] {
                 continue;
             }
-            let (c1, c2) = self.grid.edge_cells(eid);
-            let neighbor = if c1 == start { c2 } else { c1 };
-            if self.grid.cell_exists[neighbor] && clue_at[neighbor].is_none() {
-                candidates.insert(neighbor);
-            }
-        }
-        self.poly_rec(&mut current, &mut candidates, size, clue_at, results);
-    }
-
-    fn poly_rec(
-        &self,
-        current: &mut Vec<CellId>,
-        candidates: &mut BTreeSet<CellId>,
-        size: usize,
-        clue_at: &[Option<usize>],
-        results: &mut Vec<Vec<CellId>>,
-    ) {
-        if current.len() == size {
-            let mut res = current.clone();
-            res.sort();
-            results.push(res);
-            return;
-        }
-        if candidates.is_empty() {
-            return;
-        }
-
-        let mut my_candidates = candidates.clone();
-        while let Some(&next) = my_candidates.iter().next() {
-            my_candidates.remove(&next);
-            candidates.remove(&next);
-
-            let mut added = Vec::new();
-            for eid in self.grid.cell_edges(next).into_iter().flatten() {
+            for eid in self.grid.cell_edges(c).into_iter().flatten() {
                 if self.is_pre_cut[eid] {
                     continue;
                 }
                 let (c1, c2) = self.grid.edge_cells(eid);
-                let neighbor = if c1 == next { c2 } else { c1 };
-                if self.grid.cell_exists[neighbor]
-                    && clue_at[neighbor].is_none()
-                    && !current.contains(&neighbor)
-                    && !my_candidates.contains(&neighbor)
-                    && candidates.insert(neighbor)
-                {
-                    added.push(neighbor);
+                let other = if c1 == c { c2 } else { c1 };
+                if self.grid.cell_exists[other] {
+                    list.push(other);
                 }
             }
-
-            current.push(next);
-            self.poly_rec(current, candidates, size, clue_at, results);
-            current.pop();
-
-            for a in added {
-                candidates.remove(&a);
-            }
         }
+        adj
     }
 
-    /// Generate all valid connected polyominoes containing `start` that satisfy
-    /// compass direction constraints. Unlike `generate_all_polyominoes`, this
-    /// does not require a fixed target size — it accepts any size where all
-    /// specified compass values are exactly matched.
-    pub(crate) fn generate_compass_polyominoes(
-        &self,
+    /// Redelmeier enumeration of connected cell sets containing `start` and
+    /// avoiding `blocked`; each set is visited exactly once. `visit` receives
+    /// the current cells and returns `(record, extend)`.
+    fn enumerate_connected(
+        adj: &[Vec<CellId>],
         start: CellId,
-        compass: &CompassData,
-        clue_at: &[Option<usize>],
-    ) -> Vec<Vec<CellId>> {
-        let (cr, cc) = self.grid.cell_pos(start);
-        let (cr_i, cc_i) = (cr as isize, cc as isize);
-        let mut results = Vec::new();
-
-        let mut current = vec![start];
-        let mut counts = [0usize; 4]; // N=0, S=1, E=2, W=3
-
-        let mut candidates = BTreeSet::new();
-        for eid in self.grid.cell_edges(start).into_iter().flatten() {
-            if self.is_pre_cut[eid] {
-                continue;
-            }
-            let (c1, c2) = self.grid.edge_cells(eid);
-            let neighbor = if c1 == start { c2 } else { c1 };
-            if self.grid.cell_exists[neighbor] && clue_at[neighbor].is_none() {
-                candidates.insert(neighbor);
-            }
-        }
-
-        self.compass_rec(
-            &mut current,
-            &mut counts,
-            &mut candidates,
-            cr_i,
-            cc_i,
-            compass,
-            clue_at,
-            &mut results,
-        );
-        results
-    }
-
-    fn compass_rec(
-        &self,
-        current: &mut Vec<CellId>,
-        counts: &mut [usize; 4],
-        candidates: &mut BTreeSet<CellId>,
-        cr_i: isize,
-        cc_i: isize,
-        compass: &CompassData,
-        clue_at: &[Option<usize>],
+        blocked: &[bool],
+        visit: &mut dyn FnMut(&[CellId]) -> (bool, bool),
         results: &mut Vec<Vec<CellId>>,
     ) {
-        // Check if any specified direction exceeds its compass value
-        if compass.n.map_or(false, |v| counts[0] > v)
-            || compass.s.map_or(false, |v| counts[1] > v)
-            || compass.e.map_or(false, |v| counts[2] > v)
-            || compass.w.map_or(false, |v| counts[3] > v)
-        {
-            return;
-        }
-
-        // Check if all specified compass values are exactly satisfied
-        let all_satisfied = compass.n.map_or(true, |v| counts[0] == v)
-            && compass.s.map_or(true, |v| counts[1] == v)
-            && compass.e.map_or(true, |v| counts[2] == v)
-            && compass.w.map_or(true, |v| counts[3] == v);
-
-        if all_satisfied {
-            let mut res = current.clone();
-            res.sort();
-            results.push(res);
-            // Don't return — can continue growing in unspecified directions
-        }
-
-        if candidates.is_empty() {
-            return;
-        }
-
-        // Size cap: don't grow beyond eff_max_area or total_cells
-        let max_sz = self.eff_max_area.min(self.total_cells);
-        if current.len() >= max_sz {
-            return;
-        }
-
-        // Placement count cap
-        if results.len() >= Self::MAX_COMPASS_PLACEMENTS {
-            return;
-        }
-
-        let mut my_candidates = candidates.clone();
-        while let Some(&next) = my_candidates.iter().next() {
-            my_candidates.remove(&next);
-            candidates.remove(&next);
-
-            let (pr, pc) = self.grid.cell_pos(next);
-            let dr = pr as isize - cr_i;
-            let dc = pc as isize - cc_i;
-
-            let dir_idx = if dr < 0 {
-                0
-            } else if dr > 0 {
-                1
-            } else if dc > 0 {
-                2
-            } else {
-                3
-            };
-
-            // Check if this direction is already at its compass limit
-            let at_limit = match dir_idx {
-                0 => compass.n.map_or(false, |v| counts[0] >= v),
-                1 => compass.s.map_or(false, |v| counts[1] >= v),
-                2 => compass.e.map_or(false, |v| counts[2] >= v),
-                3 => compass.w.map_or(false, |v| counts[3] >= v),
-                _ => false,
-            };
-
-            // Find newly discovered neighbors (only reachable through next)
+        fn rec(
+            adj: &[Vec<CellId>],
+            blocked: &[bool],
+            seen: &mut [bool],
+            cur: &mut Vec<CellId>,
+            mut untried: Vec<CellId>,
+            visit: &mut dyn FnMut(&[CellId]) -> (bool, bool),
+            results: &mut Vec<Vec<CellId>>,
+        ) {
+            let (record, extend) = visit(cur);
+            if record {
+                let mut r = cur.clone();
+                r.sort_unstable();
+                results.push(r);
+            }
+            if !extend {
+                return;
+            }
             let mut added = Vec::new();
-            for eid in self.grid.cell_edges(next).into_iter().flatten() {
-                if self.is_pre_cut[eid] {
-                    continue;
+            while let Some(v) = untried.pop() {
+                cur.push(v);
+                let mut next = untried.clone();
+                added.clear();
+                for &nb in &adj[v] {
+                    if !seen[nb] && !blocked[nb] {
+                        seen[nb] = true;
+                        next.push(nb);
+                        added.push(nb);
+                    }
                 }
-                let (c1, c2) = self.grid.edge_cells(eid);
-                let neighbor = if c1 == next { c2 } else { c1 };
-                if self.grid.cell_exists[neighbor]
-                    && clue_at[neighbor].is_none()
-                    && !current.contains(&neighbor)
-                    && !my_candidates.contains(&neighbor)
-                    && candidates.insert(neighbor)
-                {
-                    added.push(neighbor);
+                let mine = std::mem::take(&mut added);
+                rec(adj, blocked, seen, cur, next, visit, results);
+                for &a in &mine {
+                    seen[a] = false;
                 }
-            }
-
-            if at_limit {
-                // Can't add more cells in this direction.
-                // Remove newly discovered neighbors (only reachable through next).
-                for a in added {
-                    candidates.remove(&a);
-                }
-                continue;
-            }
-
-            // Size cap check
-            let max_sz = self.eff_max_area.min(self.total_cells);
-            if current.len() + 1 > max_sz {
-                for a in added {
-                    candidates.remove(&a);
-                }
-                continue;
-            }
-
-            // Add this cell and recurse
-            counts[dir_idx] += 1;
-            current.push(next);
-            self.compass_rec(
-                current, counts, candidates, cr_i, cc_i, compass, clue_at, results,
-            );
-            current.pop();
-            counts[dir_idx] -= 1;
-
-            for a in added {
-                candidates.remove(&a);
+                added = mine;
+                cur.pop();
             }
         }
+
+        let mut seen = vec![false; adj.len()];
+        seen[start] = true;
+        let mut untried = Vec::new();
+        for &nb in &adj[start] {
+            if !blocked[nb] && !seen[nb] {
+                seen[nb] = true;
+                untried.push(nb);
+            }
+        }
+        let mut cur = vec![start];
+        rec(adj, blocked, &mut seen, &mut cur, untried, visit, results);
     }
 
-    pub(crate) fn generate_clue_placements(&self) -> Vec<(usize, Piece)> {
+    fn shape_of(&self, cells: &[CellId]) -> Shape {
+        let sc: Vec<(i32, i32)> = cells
+            .iter()
+            .map(|&c| {
+                let (r, col) = self.grid.cell_pos(c);
+                (r as i32, col as i32)
+            })
+            .collect();
+        canonical(&polyomino::make_shape(&sc))
+    }
+
+    /// Whether a piece with `cells` (containing clue `own`) is consistent with
+    /// every cell clue inside it, as far as the piece alone decides.
+    fn piece_consistent_with_clues(
+        &self,
+        cells: &[CellId],
+        shape: &Shape,
+        own: usize,
+        clue_at: &[Option<usize>],
+    ) -> bool {
+        let mut rose_seen = 0u64;
+        for &c in cells {
+            let Some(j) = clue_at[c] else { continue };
+            if j != own && self.puzzle.rules.solitude {
+                return false;
+            }
+            match &self.puzzle.cell_clues[j] {
+                CellClue::Area { value, .. } => {
+                    if *value != cells.len() {
+                        return false;
+                    }
+                }
+                CellClue::Polyomino { shape: s, .. } => {
+                    if j != own && canonical(s) != *shape {
+                        return false;
+                    }
+                }
+                CellClue::Compass { cell, compass } => {
+                    let counts = compass_counts(|x| self.grid.cell_pos(x), cells, *cell);
+                    if compass_spec(compass)
+                        .iter()
+                        .zip(counts)
+                        .any(|(spec, got)| spec.is_some_and(|v| v != got))
+                    {
+                        return false;
+                    }
+                }
+                CellClue::Rose { symbol, .. } => {
+                    let bit = 1u64 << (*symbol % 64);
+                    if rose_seen & bit != 0 {
+                        return false;
+                    }
+                    rose_seen |= bit;
+                }
+                CellClue::Palisade { .. } => {}
+            }
+        }
+        true
+    }
+
+    /// Enumerate the pieces containing each area, polyomino and (sufficiently
+    /// constrained) compass clue.
+    ///
+    /// A piece may contain other clue cells as long as it is consistent with
+    /// them (and the puzzle is not solitude).
+    pub(crate) fn generate_clue_placements(&self) -> CluePlacements {
         let mut placements = Vec::new();
         let n = self.grid.num_cells();
+        let num_clues = self.puzzle.cell_clues.len();
+        let mut enumerated = vec![false; num_clues];
         let mut clue_at = vec![None; n];
         for (i, clue) in self.puzzle.cell_clues.iter().enumerate() {
             clue_at[clue.cell()] = Some(i);
         }
+        let adj = self.placement_adjacency();
+        let max_sz = self.eff_max_area.min(self.total_cells);
+
+        // Cells that a piece for clue `own` of known `area` (if any) can never contain.
+        let blocked_for = |own: usize, area: Option<usize>| -> Vec<bool> {
+            (0..n)
+                .map(|c| match clue_at[c] {
+                    None => false,
+                    Some(j) if j == own => false,
+                    Some(_) if self.puzzle.rules.solitude => true,
+                    Some(j) => match (&self.puzzle.cell_clues[j], area) {
+                        (CellClue::Area { value, .. }, Some(a)) => *value != a,
+                        (CellClue::Polyomino { shape, .. }, Some(a)) => shape.cells.len() != a,
+                        _ => false,
+                    },
+                })
+                .collect()
+        };
 
         for (clue_idx, clue) in self.puzzle.cell_clues.iter().enumerate() {
             let start_cell = clue.cell();
             match clue {
                 CellClue::Area { value, .. } => {
+                    let value = *value;
+                    enumerated[clue_idx] = true;
+                    let blocked = blocked_for(clue_idx, Some(value));
                     let mut results = Vec::new();
-                    self.generate_all_polyominoes(start_cell, *value, &clue_at, &mut results);
+                    Self::enumerate_connected(
+                        &adj,
+                        start_cell,
+                        &blocked,
+                        &mut |cur| (cur.len() == value, cur.len() < value),
+                        &mut results,
+                    );
                     for cells in results {
-                        let sc: Vec<(i32, i32)> = cells
-                            .iter()
-                            .map(|&c| {
-                                let (r, col) = self.grid.cell_pos(c);
-                                (r as i32, col as i32)
-                            })
-                            .collect();
-                        let p = Piece {
-                            cells,
-                            area: *value,
-                            canonical: canonical(&polyomino::make_shape(&sc)),
-                        };
-                        placements.push((clue_idx, p));
+                        let shape = self.shape_of(&cells);
+                        if self.piece_consistent_with_clues(&cells, &shape, clue_idx, &clue_at) {
+                            placements.push((
+                                clue_idx,
+                                Piece {
+                                    cells,
+                                    area: value,
+                                    canonical: shape,
+                                },
+                            ));
+                        }
                     }
                 }
                 CellClue::Polyomino { shape, .. } => {
+                    enumerated[clue_idx] = true;
+                    let blocked = blocked_for(clue_idx, Some(shape.cells.len()));
                     let (cr, cc) = self.grid.cell_pos(start_cell);
+                    let canon = canonical(shape);
                     let mut transforms = Vec::new();
                     let mut seen = HashSet::new();
                     for rot in Rotation::all() {
@@ -325,26 +295,24 @@ impl Solver {
                                     break;
                                 }
                                 let cid = self.grid.cell_id(nr as usize, nc as usize);
-                                if !self.grid.cell_exists[cid] {
+                                if !self.grid.cell_exists[cid] || blocked[cid] {
                                     ok = false;
                                     break;
                                 }
-                                if let Some(other_idx) = clue_at[cid] {
-                                    if other_idx != clue_idx {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
                                 cells.push(cid);
                             }
-                            if ok {
-                                cells.sort();
+                            if !ok {
+                                continue;
+                            }
+                            cells.sort();
+                            if self.piece_consistent_with_clues(&cells, &canon, clue_idx, &clue_at)
+                            {
                                 placements.push((
                                     clue_idx,
                                     Piece {
                                         cells,
                                         area: shape.cells.len(),
-                                        canonical: canonical(shape),
+                                        canonical: canon.clone(),
                                     },
                                 ));
                             }
@@ -357,45 +325,77 @@ impl Solver {
                     // (1-2 specified directions without forcing a line shape)
                     // generate too many placements and are better handled
                     // by the edge-based search with propagation.
-                    let spec_count = [compass.n, compass.s, compass.e, compass.w]
-                        .iter()
-                        .filter(|x| x.is_some())
-                        .count();
+                    let spec = compass_spec(compass);
+                    let spec_count = spec.iter().filter(|x| x.is_some()).count();
                     let forces_strip = (compass.e == Some(0) && compass.w == Some(0))
                         || (compass.n == Some(0) && compass.s == Some(0));
                     if spec_count < 3 && !forces_strip {
                         continue;
                     }
-                    let mut results =
-                        self.generate_compass_polyominoes(start_cell, compass, &clue_at);
-                    if results.len() > Self::MAX_COMPASS_PLACEMENTS {
+                    let blocked = blocked_for(clue_idx, None);
+                    let mut results = Vec::new();
+                    let mut truncated = false;
+                    let mut found = 0usize;
+                    Self::enumerate_connected(
+                        &adj,
+                        start_cell,
+                        &blocked,
+                        &mut |cur| {
+                            if truncated {
+                                return (false, false);
+                            }
+                            // Counts only grow, so an exceeded direction is final.
+                            let counts =
+                                compass_counts(|x| self.grid.cell_pos(x), cur, start_cell);
+                            let mut exact = true;
+                            for (s, got) in spec.iter().zip(counts) {
+                                if let Some(v) = *s {
+                                    if got > v {
+                                        return (false, false);
+                                    }
+                                    exact &= got == v;
+                                }
+                            }
+                            if exact {
+                                found += 1;
+                                if found > Self::MAX_COMPASS_PLACEMENTS {
+                                    truncated = true;
+                                    return (false, false);
+                                }
+                            }
+                            (exact, cur.len() < max_sz)
+                        },
+                        &mut results,
+                    );
+                    if truncated {
                         tracing::info!(
                             cell = ?self.grid.cell_pos(start_cell),
                             placements = results.len(),
                             "compass clue: too many placements, skipping"
                         );
-                        results.clear();
+                        continue;
                     }
+                    enumerated[clue_idx] = true;
                     for cells in results {
-                        let area = cells.len();
-                        let sc: Vec<(i32, i32)> = cells
-                            .iter()
-                            .map(|&c| {
-                                let (r, col) = self.grid.cell_pos(c);
-                                (r as i32, col as i32)
-                            })
-                            .collect();
-                        let p = Piece {
-                            cells,
-                            area,
-                            canonical: canonical(&polyomino::make_shape(&sc)),
-                        };
-                        placements.push((clue_idx, p));
+                        let shape = self.shape_of(&cells);
+                        if self.piece_consistent_with_clues(&cells, &shape, clue_idx, &clue_at) {
+                            placements.push((
+                                clue_idx,
+                                Piece {
+                                    area: cells.len(),
+                                    cells,
+                                    canonical: shape,
+                                },
+                            ));
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        placements
+        CluePlacements {
+            placements,
+            enumerated,
+        }
     }
 }

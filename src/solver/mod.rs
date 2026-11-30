@@ -2,6 +2,7 @@ mod clue_placements;
 mod edge_state;
 mod edges;
 mod grouped;
+mod hybrid;
 mod match_coupled;
 mod match_solver;
 mod pair;

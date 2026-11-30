@@ -262,22 +262,7 @@ impl Solver {
         self.node_count += 1;
         self.report_progress();
 
-        let total_clue_area: usize = self
-            .puzzle
-            .cell_clues
-            .iter()
-            .map(|cl| match cl {
-                CellClue::Area { value, .. } => *value,
-                CellClue::Polyomino { shape, .. } => shape.cells.len(),
-                _ => 0,
-            })
-            .sum();
-
-        if self.puzzle.rules.shape_bank.is_empty() && total_clue_area == self.total_cells {
-            self.backtrack_clue_mode();
-        } else {
-            self.backtrack_normal_mode();
-        }
+        self.backtrack_normal_mode();
     }
 
     fn build_cell_to_col(&self) -> Vec<usize> {
@@ -290,44 +275,6 @@ impl Solver {
             }
         }
         cell_to_col
-    }
-
-    fn backtrack_clue_mode(&mut self) {
-        let num_cells = self.total_cells;
-        let num_clues = self.puzzle.cell_clues.len();
-        let cell_to_col = self.build_cell_to_col();
-
-        let mut dlx = Dlx::new(num_cells + num_clues);
-        let placements = self.generate_clue_placements();
-        for (i, (clue_idx, p)) in placements.iter().enumerate() {
-            let mut cols: Vec<usize> = p.cells.iter().map(|&c| cell_to_col[c]).collect();
-            cols.push(num_cells + clue_idx);
-            cols.sort();
-            dlx.add_row(i, &cols);
-        }
-
-        let mut cell_to_piece = vec![usize::MAX; self.grid.num_cells()];
-        let mut solution = Vec::new();
-        dlx.search(&mut solution, &mut |sol_rows| {
-            let snap = self.snapshot();
-            let pieces: Vec<Piece> = sol_rows
-                .iter()
-                .enumerate()
-                .map(|(pi, &idx)| {
-                    let p = placements[idx].1.clone();
-                    for &cid in &p.cells {
-                        cell_to_piece[cid] = pi;
-                    }
-                    p
-                })
-                .collect();
-            self.set_edges_from_pieces(&pieces, &cell_to_piece);
-            if self.validate(&pieces) {
-                self.save_solution(pieces);
-            }
-            self.restore(snap);
-            self.solution_count < 2
-        });
     }
 
     fn backtrack_normal_mode(&mut self) {

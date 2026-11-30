@@ -15,7 +15,7 @@ size separation
 |13 . _ . _ . _ . _ . _ | _ |
 +---+---+---+---+---+---+---+
 
-# unique solution (searching the 2nd solution is slow; skip):
+# unique solution:
 #
 # +---+---+---+---+---+---+---+
 # | 1   1   1   1 | 2 | 3   3 |
