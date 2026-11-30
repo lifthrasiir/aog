@@ -81,7 +81,7 @@ impl Solver {
     /// Used for debug tracing of false contradictions. This includes probe
     /// assignments, so a probe of the wrong value is never on the path.
     pub(crate) fn on_solution_path(&self) -> bool {
-        if self.debug_known_solution.is_empty() {
+        if self.debug_known_solution.is_empty() || self.debug_off_path {
             return false;
         }
         let edges_ok = self.edges.iter().enumerate().all(|(i, &curr)| {

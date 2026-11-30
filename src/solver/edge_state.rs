@@ -135,12 +135,15 @@ impl Solver {
                 }
             }
         }
+        let prev_prop = self.debug_begin_candidate(&to_set);
         for (eid, state) in to_set {
             self.set_edge(eid, state);
         }
+        self.debug_current_prop = prev_prop;
     }
 
     pub(crate) fn restore(&mut self, snap: Snapshot) {
+        self.debug_off_path = snap.debug_off_path;
         // Undoing any edge (even a Cut, which may have sealed a component)
         // invalidates components built since the snapshot.
         if self.changed.len() > snap.edges {
@@ -159,6 +162,22 @@ impl Solver {
             let pair = self.pair_branch.diffs.pop().unwrap();
             self.pair_branch.diff_set.remove(&pair);
         }
+    }
+
+    /// Debug bookkeeping before trying a candidate assignment: it is a
+    /// decision, not a deduction, so label it "branch"; and if it disagrees
+    /// with the known solution, nothing below it is on the solution path.
+    /// Returns the previous label; `restore` resets `debug_off_path`.
+    pub(crate) fn debug_begin_candidate(&mut self, assign: &[(EdgeId, EdgeState)]) -> &'static str {
+        if !self.debug_known_solution.is_empty()
+            && assign.iter().any(|&(e, s)| {
+                let k = self.debug_known_solution[e];
+                k != EdgeState::Unknown && k != s
+            })
+        {
+            self.debug_off_path = true;
+        }
+        std::mem::replace(&mut self.debug_current_prop, "branch")
     }
 
     /// Run `setup` to modify edge state. If setup returns true, propagate.

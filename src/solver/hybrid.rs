@@ -254,8 +254,8 @@ impl Solver {
                 owner[c] = k;
             }
         }
-        let mut ok = true;
-        'outer: for &p in &h.placed {
+        let mut assign = Vec::new();
+        for &p in &h.placed {
             for &c in &h.cells[p] {
                 for eid in self.grid.cell_edges(c).into_iter().flatten() {
                     let (c1, c2) = self.grid.edge_cells(eid);
@@ -268,13 +268,13 @@ impl Solver {
                     } else {
                         EdgeState::Cut
                     };
-                    if !self.set_edge(eid, s) {
-                        ok = false;
-                        break 'outer;
-                    }
+                    assign.push((eid, s));
                 }
             }
         }
+        let prev_prop = self.debug_begin_candidate(&assign);
+        let ok = assign.iter().all(|&(eid, s)| self.set_edge(eid, s));
+        self.debug_current_prop = prev_prop;
         if ok {
             self.curr_unknown = self
                 .edges

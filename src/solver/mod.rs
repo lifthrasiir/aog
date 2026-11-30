@@ -23,6 +23,7 @@ use std::collections::HashSet;
 pub struct Snapshot {
     pub edges: usize,
     pub diffs: usize,
+    pub debug_off_path: bool,
 }
 
 pub struct Solver {
@@ -87,6 +88,8 @@ pub struct Solver {
     pub(crate) debug_known_solution: Vec<EdgeState>,
     // Debug: name of current propagator (set before each set_edge call)
     pub(crate) debug_current_prop: &'static str,
+    // Debug: inside a tried candidate that disagrees with the known solution
+    pub(crate) debug_off_path: bool,
 }
 
 impl Solver {
@@ -259,6 +262,7 @@ impl Solver {
             start_time: std::time::Instant::now(),
             debug_known_solution: Vec::new(),
             debug_current_prop: "init",
+            debug_off_path: false,
             compass_bounds: Vec::new(),
         };
         s.compass_bounds = s
@@ -285,6 +289,7 @@ impl Solver {
         Snapshot {
             edges: self.changed.len(),
             diffs: self.pair_branch.diffs.len(),
+            debug_off_path: self.debug_off_path,
         }
     }
 
