@@ -106,24 +106,29 @@ impl Solver {
 
         // ── Check 2: connected component count ──
         let n = num_comp;
-        let mut cc_visited = vec![false; n];
+        // cc_of[ci]: connected component of the component graph; cc_size: its cells.
+        let mut cc_of = vec![usize::MAX; n];
+        let mut cc_size: Vec<usize> = Vec::new();
         let mut num_cc = 0usize;
 
         for ci in 0..n {
-            if cc_visited[ci] {
+            if cc_of[ci] != usize::MAX {
                 continue;
             }
-            cc_visited[ci] = true;
+            cc_of[ci] = num_cc;
+            let mut size = 0usize;
             self.q_buf.clear();
             self.q_buf.push(ci);
             while let Some(cur) = self.q_buf.pop() {
+                size += self.curr_comp_sz[cur];
                 for &(next, _) in &adj[cur] {
-                    if !cc_visited[next] {
-                        cc_visited[next] = true;
+                    if cc_of[next] == usize::MAX {
+                        cc_of[next] = num_cc;
                         self.q_buf.push(next);
                     }
                 }
             }
+            cc_size.push(size);
             num_cc += 1;
         }
 
@@ -198,9 +203,9 @@ impl Solver {
                 continue;
             }
 
-            // Count cells reachable from ci1 without crossing bridge e
+            // Split the cells of the bridge's own connected component.
             let side_a = self.count_comp_cells_reachable(ci1, e, &adj);
-            let side_b = self.total_cells - side_a;
+            let side_b = cc_size[cc_of[ci1]] - side_a;
 
             let (small, large) = if side_a <= side_b {
                 (side_a, side_b)
@@ -390,6 +395,29 @@ mod tests {
             EdgeState::Uncut,
             "bridge to 1-cell component should be forced Uncut (1 < eff_min_area=2)"
         );
+    }
+
+    #[test]
+    fn dual_conn_bridge_sides_stay_within_their_cc() {
+        // a1 | a2 . a3 . a4 with 3 pieces of at most 2 cells. Cutting a2|a3
+        // gives a1 | a2 | a3 a4, so it must not be forced Uncut: the far side
+        // of that bridge is {a3, a4}, not everything but a2.
+        let mut s = make_solver(
+            "\
++---+---+---+---+
+| _ | _ . _ . _ |
++---+---+---+---+
+",
+        );
+        s.prop.exact_piece_count = Some(3);
+        s.total_cells = s.grid.total_existing_cells();
+        s.puzzle.rules.maximum = Some(2);
+        s.compute_area_bounds();
+        s.propagate_area_bounds().ok();
+
+        assert_eq!(s.propagate_dual_connectivity(), Ok(false));
+        assert_eq!(s.edges[s.grid.v_edge(0, 1)], EdgeState::Unknown);
+        assert_eq!(s.edges[s.grid.v_edge(0, 2)], EdgeState::Unknown);
     }
 
     #[test]
