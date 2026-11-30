@@ -36,6 +36,9 @@ fn compass_spec(compass: &CompassData) -> [Option<usize>; 4] {
 
 impl Solver {
     const MAX_COMPASS_PLACEMENTS: usize = 2000;
+    /// Area clues with more placements than this are left to edge search;
+    /// a large area in open space has exponentially many.
+    const MAX_AREA_PLACEMENTS: usize = 20_000;
 
     /// Adjacency over existing cells that does not cross pre-cut edges.
     pub(crate) fn placement_adjacency(&self) -> Vec<Vec<CellId>> {
@@ -241,16 +244,27 @@ impl Solver {
             match clue {
                 CellClue::Area { value, .. } => {
                     let value = *value;
-                    enumerated[clue_idx] = true;
                     let blocked = blocked_for(clue_idx, Some(value));
                     let mut results = Vec::new();
+                    let mut found = 0usize;
                     Self::enumerate_connected(
                         &adj,
                         start_cell,
                         &blocked,
-                        &mut |cur| (cur.len() == value, cur.len() < value),
+                        &mut |cur| {
+                            if found > Self::MAX_AREA_PLACEMENTS {
+                                return (false, false);
+                            }
+                            let record = cur.len() == value;
+                            found += record as usize;
+                            (record, cur.len() < value)
+                        },
                         &mut results,
                     );
+                    if found > Self::MAX_AREA_PLACEMENTS {
+                        continue;
+                    }
+                    enumerated[clue_idx] = true;
                     for cells in results {
                         let shape = self.shape_of(&cells);
                         if self.piece_consistent_with_clues(&cells, &shape, clue_idx, &clue_at) {
@@ -422,5 +436,39 @@ impl Solver {
             placements,
             enumerated,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::solver::test_helpers::make_solver;
+
+    #[test]
+    fn area_placements_are_capped() {
+        // A 13-cell piece through the corner of an empty 6x6 grid has far
+        // more placements than the cap; the clue is left to edge search.
+        let mut s = make_solver(
+            "\
++---+---+---+---+---+---+
+|13 . _ . _ . _ . _ . _ |
++ . + . + . + . + . + . +
+| _ . _ . _ . _ . _ . _ |
++ . + . + . + . + . + . +
+| _ . _ . _ . _ . _ . _ |
++ . + . + . + . + . + . +
+| _ . _ . _ . _ . _ . _ |
++ . + . + . + . + . + . +
+| _ . _ . _ . _ . _ . _ |
++ . + . + . + . + . + . +
+| _ . _ . _ . _ . _ . _ |
++---+---+---+---+---+---+
+",
+        );
+        s.total_cells = s.grid.total_existing_cells();
+        s.compute_area_bounds();
+        let cp = s.generate_clue_placements();
+
+        assert!(!cp.enumerated[0]);
+        assert!(cp.placements.is_empty());
     }
 }
