@@ -104,63 +104,6 @@ impl Solver {
 
     // --- Pair-based branching methods ---
 
-    /// Depth-first search from c1 through Uncut+Unknown edges to find c2.
-    /// Fills self.pair_branch.path_prev with path reconstruction data.
-    pub(crate) fn find_path(&mut self, c1: CellId, c2: CellId) -> bool {
-        let n = self.grid.num_cells();
-        self.rose_visited[..n].fill(false);
-        self.pair_branch.path_prev.resize(n, None);
-        self.rose_visited[c1] = true;
-        self.stack_buf.clear();
-        self.stack_buf.push(c1);
-
-        while let Some(cur) = self.stack_buf.pop() {
-            if cur == c2 {
-                return true;
-            }
-            for eid in self.grid.cell_edges(cur).into_iter().flatten() {
-                if self.edges[eid] == EdgeState::Cut {
-                    continue;
-                }
-                let (a, b) = self.grid.edge_cells(eid);
-                let other = if a == cur { b } else { a };
-                if !self.grid.cell_exists[other] || self.rose_visited[other] {
-                    continue;
-                }
-                self.rose_visited[other] = true;
-                self.pair_branch.path_prev[other] = Some((cur, eid));
-                self.stack_buf.push(other);
-            }
-        }
-        false
-    }
-
-    /// Branch: force c1 and c2 into the same piece.
-    /// Find some path from c1 to c2 through Uncut+Unknown (not necessarily
-    /// the shortest) and set all Unknown edges on it to Uncut.
-    pub(crate) fn branch_pair_same(&mut self, c1: CellId, c2: CellId) -> Result<(), ()> {
-        if self.curr_comp_id[c1] == self.curr_comp_id[c2] {
-            return Ok(());
-        }
-        if !self.find_path(c1, c2) {
-            return Err(());
-        }
-        let mut cur = c2;
-        while cur != c1 {
-            if let Some((prev, eid)) = self.pair_branch.path_prev[cur] {
-                if self.edges[eid] == EdgeState::Unknown {
-                    if !self.set_edge(eid, EdgeState::Uncut) {
-                        return Err(());
-                    }
-                }
-                cur = prev;
-            } else {
-                return Err(());
-            }
-        }
-        Ok(())
-    }
-
     // --- Compass membership branching ---
 
     /// Select up to K independent compass membership pairs for flat branching.
@@ -248,8 +191,7 @@ impl Solver {
                     seen_comps[cur_ci] = true;
 
                     if self.is_growing(cur_ci) {
-                        let target_cell = self.comp_cells[cur_ci][0];
-                        if self.is_diff_inline(compass_cell, target_cell) {
+                        if self.is_diff_inline(compass_cell, cur) {
                             continue;
                         }
 
@@ -432,11 +374,14 @@ impl Solver {
 
         let (compass_cell, target_cell) = pairs[idx];
 
-        // SAME branch: force via a found path (meant to be the single boundary edge).
+        // SAME branch: the pair is adjacent (dist == 1), and adjacent cells in
+        // one piece are always joined, so Uncut on their shared edge is exactly
+        // SAME. (A searched path could detour through other components.)
         {
             let snap = self.snapshot();
             self.debug_current_prop = "flat_compass_same";
-            if self.branch_pair_same(compass_cell, target_cell).is_ok()
+            let shared = self.grid.edge_between(compass_cell, target_cell);
+            if shared.is_some_and(|e| self.set_edge(e, EdgeState::Uncut))
                 && self.propagate().is_ok()
             {
                 self.branch_compass_flat_inner(pairs, idx + 1);
