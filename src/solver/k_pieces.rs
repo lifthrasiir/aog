@@ -54,7 +54,7 @@ impl Solver {
     }
 
     /// Size an area or polyomino clue in `c` demands of its piece.
-    fn required_area(&self, c: CellId) -> Option<usize> {
+    pub(crate) fn required_area(&self, c: CellId) -> Option<usize> {
         self.cell_clues_indexed[c]
             .iter()
             .find_map(|&i| match &self.puzzle.cell_clues[i] {

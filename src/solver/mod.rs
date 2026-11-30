@@ -11,6 +11,7 @@ mod match_solver;
 mod pair;
 mod pieces;
 mod progress;
+mod sat;
 mod propagation;
 pub(crate) mod shapes;
 mod two_piece;
@@ -440,7 +441,9 @@ impl Solver {
         // with all free polyominoes of the required size (much faster piece-based search)
         self.auto_populate_shape_bank();
 
-        if self.puzzle.rules.match_all {
+        if Self::sat_enabled() {
+            self.solve_sat();
+        } else if self.puzzle.rules.match_all {
             self.solve_match();
         } else {
             self.solve_normal();
