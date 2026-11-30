@@ -373,7 +373,8 @@ impl Solver {
         // SAME. (A searched path could detour through other components.)
         {
             let snap = self.snapshot();
-            self.debug_current_prop = "flat_compass_same";
+            // The decision itself is a branch, not a deduction.
+            self.debug_current_prop = "branch";
             let shared = self.grid.edge_between(compass_cell, target_cell);
             if shared.is_some_and(|e| self.set_edge(e, EdgeState::Uncut))
                 && self.propagate().is_ok()
