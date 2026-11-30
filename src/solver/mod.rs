@@ -336,6 +336,16 @@ impl Solver {
             return 0;
         }
 
+        // Area bounds alone may fix the piece count (always for precision).
+        if self.prop.exact_piece_count.is_none() && self.eff_min_area >= 1 {
+            let fewest = self.total_cells.div_ceil(self.eff_max_area.max(1));
+            let most = self.total_cells / self.eff_min_area;
+            if fewest == most {
+                tracing::info!(pieces = most, "piece count fixed by area bounds");
+                self.prop.exact_piece_count = Some(most);
+            }
+        }
+
         // Set pre-cut edges for missing cells
         for e in 0..self.grid.num_edges() {
             let (c1, c2) = self.grid.edge_cells(e);
@@ -609,5 +619,26 @@ pub(crate) mod test_helpers {
             s.mark_pre_cut(e);
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_helpers::make_solver;
+
+    #[test]
+    fn piece_count_from_exact_area() {
+        let mut s = make_solver(
+            "\
+precision 3
++---+---+---+
+| _ . _ . _ |
++ . + . + . +
+| _ . _ . _ |
++---+---+---+
+",
+        );
+        s.solve();
+        assert_eq!(s.prop.exact_piece_count, Some(2));
     }
 }
