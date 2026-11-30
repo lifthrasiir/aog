@@ -80,9 +80,9 @@ impl Solver {
                     if cut_count > 3 {
                         return Err(());
                     }
-                    if cut_count + unk_edges.len() > 3 {
-                        let must_uncut = cut_count + unk_edges.len() - 3;
-                        for &eid in &unk_edges[..must_uncut] {
+                    // Only a third Cut decides anything: any further Cut makes a cross.
+                    if cut_count == 3 {
+                        for &eid in &unk_edges {
                             if !self.set_edge(eid, EdgeState::Uncut) {
                                 return Err(());
                             }
@@ -127,6 +127,47 @@ mod tests {
             result.is_err(),
             "bricky: 4 cut edges at vertex should be contradiction"
         );
+    }
+
+    fn bricky_solver_3x3() -> crate::solver::Solver {
+        let mut s = make_solver(
+            "\
++---+---+---+
+| _ . _ . _ |
++ . + . + . +
+| _ . _ . _ |
++ . + . + . +
+| _ . _ . _ |
++---+---+---+
+",
+        );
+        s.puzzle.rules.bricky = true;
+        s
+    }
+
+    #[test]
+    fn propagate_bricky_two_cuts_force_nothing() {
+        // 2 Cut + 2 Unknown: either unknown may still be Cut, so nothing is forced.
+        let mut s = bricky_solver_3x3();
+        let edges: Vec<_> = s.grid.vertex_edges(1, 1).into_iter().flatten().collect();
+        let _ = s.set_edge(edges[2], EdgeState::Cut);
+        let _ = s.set_edge(edges[3], EdgeState::Cut);
+
+        assert_eq!(s.propagate_bricky_loopy(), Ok(false));
+        assert_eq!(s.edges[edges[0]], EdgeState::Unknown);
+        assert_eq!(s.edges[edges[1]], EdgeState::Unknown);
+    }
+
+    #[test]
+    fn propagate_bricky_three_cuts_force_uncut() {
+        let mut s = bricky_solver_3x3();
+        let edges: Vec<_> = s.grid.vertex_edges(1, 1).into_iter().flatten().collect();
+        for &e in &edges[1..] {
+            let _ = s.set_edge(e, EdgeState::Cut);
+        }
+
+        assert_eq!(s.propagate_bricky_loopy(), Ok(true));
+        assert_eq!(s.edges[edges[0]], EdgeState::Uncut);
     }
 
     #[test]
