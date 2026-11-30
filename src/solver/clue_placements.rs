@@ -585,7 +585,7 @@ impl Solver {
                         })
                         .collect();
                     let other_shape = canonical(&polyomino::make_shape(&osc));
-                    if last_shape != &other_shape {
+                    if last_shape == &other_shape {
                         return false;
                     }
                 }

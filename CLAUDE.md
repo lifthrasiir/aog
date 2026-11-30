@@ -5,7 +5,7 @@ The goal is to build a solver for a puzzle game called "The Artisan of Glimmith.
 Possible global puzzle rules (can be combined):
 - shape bank: Every piece must match one of the given shapes. Rotation and reflection are allowed. Shapes are always connected. Note that quite large shapes or shapes with holes may appear.
 - precision, minimum, maximum: A piece must have exactly N cells, at least N cells, or at most N cells. These can be treated as a range.
-- mingle shape: Adjacent pieces (pieces sharing an edge) must have the same shape after rotation and/or reflection.
+- mingle shape: Adjacent pieces (pieces sharing an edge) must have different shapes after rotation and/or reflection---i.e., every split edge acts as a delta clue.
 - size separation: Adjacent pieces must have different cell counts.
 - mismatch: All pieces must have different shapes from each other after rotation and/or reflection.
 - match: All pieces must have identical shapes after rotation and/or reflection.

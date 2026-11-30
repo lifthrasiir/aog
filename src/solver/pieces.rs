@@ -550,7 +550,7 @@ impl Solver {
                 }
             }
 
-            // Mingle shape: adjacent pieces must have same shape
+            // Mingle shape: adjacent pieces must have different shapes
             if check_mingle {
                 for &(c1, c2) in &adjacent_pairs {
                     let p1 = row_check_buf[c1];
@@ -558,7 +558,7 @@ impl Solver {
                     if p1 == usize::MAX || p2 == usize::MAX || p1 == p2 {
                         continue;
                     }
-                    if placements[solution[p1]].canonical != placements[solution[p2]].canonical {
+                    if placements[solution[p1]].canonical == placements[solution[p2]].canonical {
                         return false;
                     }
                 }

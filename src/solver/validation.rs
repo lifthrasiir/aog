@@ -219,7 +219,7 @@ impl Solver {
                 }
                 let p1 = cell_piece[c1];
                 let p2 = cell_piece[c2];
-                if p1 != p2 && pieces[p1].canonical != pieces[p2].canonical {
+                if p1 != p2 && pieces[p1].canonical == pieces[p2].canonical {
                     return false;
                 }
             }
@@ -476,6 +476,32 @@ mod tests {
         let pieces = s.compute_pieces();
         assert_eq!(pieces.len(), 4);
         assert!(pieces.iter().all(|p| p.area == 1));
+    }
+
+    /// 1x3 strip `a1 a2 | a3` under mingle shape; `cut_first` also splits a1|a2.
+    fn mingle_strip_valid(cut_first: bool) -> bool {
+        let mut s = make_solver(
+            "mingle shape
++---+---+---+
+| _ . _ . _ |
++---+---+---+
+",
+        );
+        assert!(s.puzzle.rules.mingle_shape);
+        s.edges[s.grid.v_edge(0, 0)] = if cut_first {
+            EdgeState::Cut
+        } else {
+            EdgeState::Uncut
+        };
+        s.edges[s.grid.v_edge(0, 1)] = EdgeState::Cut;
+        let pieces = s.compute_pieces();
+        s.validate(&pieces)
+    }
+
+    #[test]
+    fn mingle_shape_requires_different_adjacent_shapes() {
+        assert!(mingle_strip_valid(false)); // domino | monomino
+        assert!(!mingle_strip_valid(true)); // monomino | monomino | monomino
     }
 
     /// The outer grid border counts as a split edge for palisades.
