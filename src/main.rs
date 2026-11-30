@@ -511,6 +511,18 @@ shape bank T L
     }
 
     #[test]
+    fn loopy_counts_outer_border_as_split() {
+        // Cutting the middle edge would make T-junctions on the border.
+        let (count, _) = solve_input(
+            "loopy\n\
+             +---+---+\n\
+             | _ . _ |\n\
+             +---+---+\n",
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn no_solution_when_impossible() {
         // 1x2 grid, minimum 4 → impossible
         let (count, output) = solve_input(

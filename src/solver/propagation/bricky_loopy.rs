@@ -2,6 +2,31 @@ use super::super::Solver;
 use crate::types::*;
 
 impl Solver {
+    /// Split segments around vertex `(i, j)`, counting a segment with exactly
+    /// one existing neighbour cell (outer border, missing cell) as split.
+    /// Returns the split count and the unknown edges between existing cells.
+    fn vertex_split_state(&self, i: usize, j: usize) -> (usize, Vec<EdgeId>) {
+        let [nw, ne, sw, se] = self.grid.vertex_cells(i, j);
+        let ex = |c: Option<CellId>| c.is_some_and(|c| self.grid.cell_exists[c]);
+        let mut cut = 0;
+        let mut unknown = Vec::new();
+        for (a, b) in [(nw, ne), (sw, se), (nw, sw), (ne, se)] {
+            match (ex(a), ex(b)) {
+                (true, true) => {
+                    let e = self.grid.edge_between(a.unwrap(), b.unwrap()).unwrap();
+                    match self.edges[e] {
+                        EdgeState::Cut => cut += 1,
+                        EdgeState::Unknown => unknown.push(e),
+                        EdgeState::Uncut => {}
+                    }
+                }
+                (false, false) => {}
+                _ => cut += 1,
+            }
+        }
+        (cut, unknown)
+    }
+
     pub(crate) fn propagate_bricky_loopy(&mut self) -> Result<bool, ()> {
         let mut progress = false;
         let is_loopy = self.puzzle.rules.loopy;
@@ -19,7 +44,9 @@ impl Solver {
 
                 if is_loopy {
                     // Loopy: exactly 3 cuts is forbidden (T-junctions).
-                    // 0, 1, 2, 4 are all allowed.
+                    // 0, 1, 2, 4 are all allowed. The outer border and the
+                    // boundary of missing cells count as split, as in the game.
+                    let (cut_count, unk_edges) = self.vertex_split_state(i, j);
                     if cut_count == 3 && unk_edges.is_empty() {
                         return Err(()); // T-junction confirmed (no unknowns left)
                     }
@@ -172,23 +199,16 @@ mod tests {
 
     #[test]
     fn propagate_loopy_allows_4_cut() {
-        // Loopy forbids exactly 3 cuts but allows 0, 1, 2, and 4.
-        let mut s = make_solver(
-            "\
-+---+---+---+
-| _ . _ . _ |
-+ . + . + . +
-| _ . _ . _ |
-+ . + . + . +
-| _ . _ . _ |
-+---+---+---+
-",
-        );
+        // Loopy forbids exactly 3 cuts but allows 0, 1, 2, and 4. Two
+        // diagonal monomino holes (b2, c3) meet in a cross at vertex (2,2);
+        // a cut reaching the outer border would be a T-junction there.
+        let mut s = make_solver(LOOPY_4X4);
         s.puzzle.rules.loopy = true;
-
-        // Set all 4 edges around vertex (1,1) to Cut
-        for eid in s.grid.vertex_edges(1, 1).into_iter().flatten() {
-            let _ = s.set_edge(eid, EdgeState::Cut);
+        let holes = [s.grid.cell_id(1, 1), s.grid.cell_id(2, 2)];
+        for e in 0..s.grid.num_edges() {
+            let (a, b) = s.grid.edge_cells(e);
+            let cut = holes.contains(&a) || holes.contains(&b);
+            let _ = s.set_edge(e, if cut { EdgeState::Cut } else { EdgeState::Uncut });
         }
 
         let result = s.propagate_bricky_loopy();
@@ -199,29 +219,36 @@ mod tests {
         assert!(!result.unwrap(), "no progress expected (already decided)");
     }
 
+    const LOOPY_4X4: &str = "\
++---+---+---+---+
+| _ . _ . _ . _ |
++ . + . + . + . +
+| _ . _ . _ . _ |
++ . + . + . + . +
+| _ . _ . _ . _ |
++ . + . + . + . +
+| _ . _ . _ . _ |
++---+---+---+---+
+";
+
     #[test]
     fn propagate_loopy_forces_cut_when_3_known_and_1_unknown() {
         // Loopy: if 3 edges are Cut and 1 is Unknown, must force the unknown to Cut
         // (making a cross = 4 cuts, which is allowed). Returning Err would be wrong.
-        let mut s = make_solver(
-            "\
-+---+---+---+
-| _ . _ . _ |
-+ . + . + . +
-| _ . _ . _ |
-+ . + . + . +
-| _ . _ . _ |
-+---+---+---+
-",
-        );
+        let mut s = make_solver(LOOPY_4X4);
         s.puzzle.rules.loopy = true;
-
-        // Set 3 of 4 edges around vertex (1,1) to Cut, leave the 4th Unknown
-        let edges: Vec<_> = s.grid.vertex_edges(1, 1).into_iter().flatten().collect();
-        let _ = s.set_edge(edges[0], EdgeState::Cut);
-        let _ = s.set_edge(edges[1], EdgeState::Cut);
-        let _ = s.set_edge(edges[2], EdgeState::Cut);
-        // edges[3] remains Unknown
+        let (b2, b3, c2, c3) = (
+            s.grid.cell_id(1, 1),
+            s.grid.cell_id(1, 2),
+            s.grid.cell_id(2, 1),
+            s.grid.cell_id(2, 2),
+        );
+        // Cut around b2, and the c3 edges at the centre vertex except b3-c3.
+        for e in s.grid.cell_edges(b2).into_iter().flatten() {
+            let _ = s.set_edge(e, EdgeState::Cut);
+        }
+        let _ = s.set_edge(s.grid.edge_between(c2, c3).unwrap(), EdgeState::Cut);
+        let open = s.grid.edge_between(b3, c3).unwrap();
 
         let result = s.propagate_bricky_loopy();
         assert!(
@@ -233,7 +260,7 @@ mod tests {
             "loopy: should have made progress (forced the 4th edge to Cut)"
         );
         assert_eq!(
-            s.edges[edges[3]],
+            s.edges[open],
             EdgeState::Cut,
             "loopy: 4th edge should be forced to Cut to make cross junction"
         );
