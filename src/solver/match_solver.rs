@@ -32,9 +32,13 @@ impl Solver {
             self.shape_search.canonicals =
                 self.puzzle.rules.shape_bank.iter().map(canonical).collect();
             self.backtrack_pieces();
-        } else if total_clue_area == self.total_cells {
+        } else if total_clue_area == self.total_cells
+            || (total_clue_area > self.total_cells && self.rose_bits_all == 0)
+        {
             // Clue pieces may share clues, leaving cells for unclued pieces,
             // so this is not a pure exact cover; the hybrid search handles it.
+            // A sum above the total means some clues must share a piece; with
+            // rose windows, edge search propagates the roses far better.
             self.solve_hybrid();
         } else if total_clue_area > 0
             && self.has_compass_clue
