@@ -992,9 +992,11 @@ impl Solver {
 
                     if self.puzzle.rules.non_boxy && cell_count < bbox_size {
                         let holes = bbox_size - cell_count;
-                        if holes == 1 && max_possible >= bbox_size {
-                            // 1 hole left and component can grow to fill it →
-                            // must Cut all edges to the hole to prevent rectangle
+                        if holes == 1 && max_possible == bbox_size {
+                            // 1 hole left and the piece cannot outgrow its
+                            // bbox: taking the hole would make it exactly the
+                            // rectangle, so Cut all edges to the hole. (With
+                            // room to spare it may take the hole and more.)
                             for &c in &self.comp_cells[ci] {
                                 let (r, col) = self.grid.cell_pos(c);
                                 // Check all 4 neighbors

@@ -539,6 +539,21 @@ shape bank T L
     }
 
     #[test]
+    fn non_boxy_piece_may_fill_its_last_bbox_hole_and_grow() {
+        let (count, _) = solve_input(
+            "size separation\nnon-boxy\n\
+             +---+---+---+---+\n\
+             | _ . _ . _ . 7 |\n\
+             + . + v + . + d +\n\
+             | 7 . _ . _ . _ |\n\
+             + . +---+ . + . +\n\
+             | _ . _ . _ . _ |\n\
+             +---+---+---+---+\n",
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn no_solution_when_impossible() {
         // 1x2 grid, minimum 4 → impossible
         let (count, output) = solve_input(
