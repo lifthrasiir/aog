@@ -147,6 +147,21 @@ mod tests {
     }
 
     #[test]
+    fn test_watchtower_between_diagonal_cells() {
+        // Only a1 and b2 touch the centre vertex, so they form two pieces there.
+        let (count, _) = solve_input(
+            "\
++---+---+
+| _ |   |
++---@---+
+|   | _ |
++---+---+
+",
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn test_shape_bank_border_palisade() {
         // a1 is split on the border (N, W, S) and joined to a2: a p3.
         let (count, _) = solve_input(

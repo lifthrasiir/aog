@@ -167,6 +167,11 @@ impl Solver {
                     }
                 }
 
+                if edge_ids.is_empty() {
+                    // Only diagonal cells touch the vertex: no edge decides
+                    // anything here (and an empty list would signal impossibility).
+                    return None;
+                }
                 let is_cycle = n == 4 && edge_ids.len() == 4;
                 Some((vi, vj, value, edge_ids, is_cycle))
             })
