@@ -38,61 +38,40 @@ impl Solver {
 
                 if is_loopy {
                     // Loopy: exactly 3 cuts is forbidden (T-junctions).
-                    // 0, 1, 2, 4 are all allowed.
-                    if cut_count == 3 && unk_edges.is_empty() {
-                        return Err(()); // T-junction confirmed (no unknowns left)
-                    }
-                    // cut_count=3, n_unk=1: unknown must become Cut to make a
-                    // cross (4 cuts = OK); if it stays, T-junction → force Cut.
-                    if cut_count == 3 && unk_edges.len() == 1 {
-                        if !self.set_edge(unk_edges[0], EdgeState::Cut) {
+                    if self.puzzle.rules.bricky {
+                        // Bricky as well: only 0 or 2 splits.
+                        if cut_count > 2 {
                             return Err(());
                         }
-                        progress = true;
-                    }
-                    // cut_count=2, n_unk=1: if unknown becomes Cut, 3 cuts → error
-                    // So force unknown to Uncut.
-                    if cut_count == 2 && unk_edges.len() == 1 {
-                        if !self.set_edge(unk_edges[0], EdgeState::Uncut) {
-                            return Err(());
-                        }
-                        progress = true;
-                    }
-                    // Dead-end detection: cut_count=1 means this vertex is an
-                    // endpoint of a cut path. If all unknown edges lead to
-                    // vertices that are already saturated (cut >= required),
-                    // this endpoint can never reach the required degree.
-                    if cut_count == 1 && unk_edges.len() == 2 {
-                        let mut blocked = 0usize;
-                        for &eid in &unk_edges {
-                            let (is_h_e, r_e, c_e) = self.grid.decode_edge(eid);
-                            let (ovi, ovj) = if is_h_e {
-                                (r_e + 1, c_e)
-                            } else {
-                                (r_e, c_e + 1)
-                            };
-                            let other_cut: usize = self
-                                .grid
-                                .vertex_edges(ovi, ovj)
-                                .into_iter()
-                                .flatten()
-                                .filter(|e2| self.edges[*e2] == EdgeState::Cut)
-                                .count();
-                            // Check if the other vertex has a watchtower
-                            // constraint that limits cuts to exactly 2
-                            let other_clue = self.puzzle.vertex_clues.iter().find(|cl| {
-                                let (vi, vj) = self.grid.vertex_pos(cl.vertex);
-                                vi == ovi && vj == ovj
-                            });
-                            if let Some(cl) = other_clue {
-                                if other_cut >= cl.value {
-                                    blocked += 1;
+                        if cut_count == 2 {
+                            for &e in &unk_edges {
+                                if !self.set_edge(e, EdgeState::Uncut) {
+                                    return Err(());
                                 }
+                                progress = true;
                             }
+                            continue;
                         }
-                        if blocked == unk_edges.len() {
-                            return Err(());
+                    }
+                    // With the border counted, a vertex has 0, 2 or 4 splits
+                    // (1 would be a dangling cut inside a piece, 3 a T).
+                    // Only the parity is decidable locally: with no unknowns
+                    // an odd count is a contradiction, and a single unknown
+                    // must make the count even (3 + 1 is an allowed cross).
+                    match unk_edges.len() {
+                        0 if cut_count % 2 == 1 => return Err(()),
+                        1 => {
+                            let s = if cut_count % 2 == 1 {
+                                EdgeState::Cut
+                            } else {
+                                EdgeState::Uncut
+                            };
+                            if !self.set_edge(unk_edges[0], s) {
+                                return Err(());
+                            }
+                            progress = true;
                         }
+                        _ => {}
                     }
                 }
                 if self.puzzle.rules.bricky {
@@ -241,7 +220,14 @@ mod tests {
         for e in 0..s.grid.num_edges() {
             let (a, b) = s.grid.edge_cells(e);
             let cut = holes.contains(&a) || holes.contains(&b);
-            let _ = s.set_edge(e, if cut { EdgeState::Cut } else { EdgeState::Uncut });
+            let _ = s.set_edge(
+                e,
+                if cut {
+                    EdgeState::Cut
+                } else {
+                    EdgeState::Uncut
+                },
+            );
         }
 
         let result = s.propagate_bricky_loopy();
@@ -297,6 +283,27 @@ mod tests {
             EdgeState::Cut,
             "loopy: 4th edge should be forced to Cut to make cross junction"
         );
+    }
+
+    #[test]
+    fn propagate_loopy_extends_dangling_cut() {
+        // One Cut and one Unknown at a vertex: the Unknown must be Cut,
+        // otherwise the cut would end inside a piece.
+        let mut s = make_solver(LOOPY_4X4);
+        s.puzzle.rules.loopy = true;
+        let (b2, b3, c2, c3) = (
+            s.grid.cell_id(1, 1),
+            s.grid.cell_id(1, 2),
+            s.grid.cell_id(2, 1),
+            s.grid.cell_id(2, 2),
+        );
+        let _ = s.set_edge(s.grid.edge_between(b2, b3).unwrap(), EdgeState::Cut);
+        let _ = s.set_edge(s.grid.edge_between(b2, c2).unwrap(), EdgeState::Uncut);
+        let _ = s.set_edge(s.grid.edge_between(c2, c3).unwrap(), EdgeState::Uncut);
+        let open = s.grid.edge_between(b3, c3).unwrap();
+
+        assert!(s.propagate_bricky_loopy().is_ok());
+        assert_eq!(s.edges[open], EdgeState::Cut);
     }
 
     #[test]
