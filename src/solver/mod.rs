@@ -4,6 +4,7 @@ mod edges;
 mod grouped;
 mod hybrid;
 mod k_pieces;
+mod labeling;
 mod match_anchor;
 mod match_coupled;
 mod match_solver;

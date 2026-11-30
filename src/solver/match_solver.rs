@@ -62,6 +62,9 @@ impl Solver {
         } else if total_clue_area > 0 && self.should_try_hybrid(total_clue_area) {
             self.solve_hybrid();
         } else {
+            if self.solve_labeling() {
+                return;
+            }
             if self.should_try_k_pieces() && self.solve_k_pieces() {
                 return;
             }

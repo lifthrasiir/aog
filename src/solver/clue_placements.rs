@@ -125,7 +125,7 @@ impl Solver {
         rec(adj, blocked, &mut seen, &mut cur, untried, visit, results);
     }
 
-    fn shape_of(&self, cells: &[CellId]) -> Shape {
+    pub(crate) fn shape_of(&self, cells: &[CellId]) -> Shape {
         let sc: Vec<(i32, i32)> = cells
             .iter()
             .map(|&c| {
