@@ -62,17 +62,7 @@ impl Solver {
             if known != EdgeState::Unknown && known != s {
                 // Check if all currently-set edges are consistent with known solution.
                 // If yes, this set_edge is the first kill of the solution path.
-                let on_path = self.edges.iter().enumerate().all(|(i, &curr)| {
-                    if curr == EdgeState::Unknown {
-                        return true;
-                    }
-                    if i >= self.debug_known_solution.len() {
-                        return true;
-                    }
-                    let k = self.debug_known_solution[i];
-                    k == EdgeState::Unknown || curr == k
-                });
-                if on_path {
+                if self.on_solution_path() {
                     let (c1, c2) = self.grid.edge_cells(e);
                     tracing::warn!(
                         prop = self.debug_current_prop,

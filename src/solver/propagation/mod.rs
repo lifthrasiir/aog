@@ -76,14 +76,15 @@ impl PropagationState {
 }
 
 impl Solver {
-    /// Check if all currently-decided edges are consistent with the known solution.
+    /// Check if all currently-decided edges, and the SAME/DIFF pairs from
+    /// pair branching, are consistent with the known solution.
     /// Used for debug tracing of false contradictions. This includes probe
     /// assignments, so a probe of the wrong value is never on the path.
     pub(crate) fn on_solution_path(&self) -> bool {
         if self.debug_known_solution.is_empty() {
             return false;
         }
-        self.edges.iter().enumerate().all(|(i, &curr)| {
+        let edges_ok = self.edges.iter().enumerate().all(|(i, &curr)| {
             if curr == EdgeState::Unknown {
                 return true;
             }
@@ -92,7 +93,24 @@ impl Solver {
             }
             let k = self.debug_known_solution[i];
             k == EdgeState::Unknown || curr == k
-        })
+        });
+        if !edges_ok {
+            return false;
+        }
+        if self.pair_branch.sames.is_empty() && self.pair_branch.diffs.is_empty() {
+            return true;
+        }
+        // Pieces of the known solution, joined over its Uncut edges.
+        let mut uf = crate::uf::ParityUF::new(self.grid.num_cells());
+        for (e, &k) in self.debug_known_solution.iter().enumerate() {
+            if k == EdgeState::Uncut {
+                let (a, b) = self.grid.edge_cells(e);
+                let _ = uf.union(a, b, 0);
+            }
+        }
+        let same = |a: CellId, b: CellId| uf.find(a).0 == uf.find(b).0;
+        self.pair_branch.sames.iter().all(|&(a, b)| same(a, b))
+            && self.pair_branch.diffs.iter().all(|&(a, b)| !same(a, b))
     }
 
     pub(crate) fn propagate(&mut self) -> Result<bool, ()> {
