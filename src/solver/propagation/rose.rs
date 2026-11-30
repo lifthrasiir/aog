@@ -237,7 +237,7 @@ impl Solver {
     /// Seeds the UF with:
     ///   - Rose cells of the same type → parity=1 (must be in different pieces)
     ///   - Uncut edges → parity=0 (cells are in the same piece)
-    ///   - sames → parity=0, diffs → parity=1
+    ///   - diffs → parity=1
     ///
     /// Cut edges are NOT used as seeds: a cut edge between two cells does not
     /// guarantee they are in different pieces (they may be connected via other paths).
@@ -245,10 +245,7 @@ impl Solver {
     /// Detects contradictions (parity conflict) and forces Cut on unknown edges
     /// where both endpoints are already determined to be in different pieces.
     pub(crate) fn propagate_parity(&mut self) -> Result<bool, ()> {
-        if self.rose_bits_all == 0
-            && self.pair_branch.diffs.is_empty()
-            && self.pair_branch.sames.is_empty()
-        {
+        if self.rose_bits_all == 0 && self.pair_branch.diffs.is_empty() {
             return Ok(false);
         }
 
@@ -272,12 +269,6 @@ impl Solver {
             }
         }
 
-        // sames → parity=0: always valid (asserting same piece definitively)
-        for &(c1, c2) in &self.pair_branch.sames {
-            if uf.union(c1, c2, 0).is_err() {
-                return Err(());
-            }
-        }
         // diffs → parity=1: only safe for 2-piece puzzles (same bipartite limitation)
         if two_piece {
             for &(c1, c2) in &self.pair_branch.diffs {

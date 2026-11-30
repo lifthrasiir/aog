@@ -9,10 +9,6 @@ pub(crate) struct PairBranchState {
     pub(crate) diffs: Vec<(CellId, CellId)>,
     /// Fast-lookup set for manual DIFF pairs.
     pub(crate) diff_set: HashSet<(CellId, CellId)>,
-    /// Manual SAME constraints accumulated during branching.
-    pub(crate) sames: Vec<(CellId, CellId)>,
-    /// Fast-lookup set for manual SAME pairs.
-    pub(crate) same_set: HashSet<(CellId, CellId)>,
     /// Reusable parent buffer for path-finding (DFS tree, not shortest paths).
     pub(crate) path_prev: Vec<Option<(CellId, EdgeId)>>,
 }
@@ -22,8 +18,6 @@ impl PairBranchState {
         Self {
             diffs: Vec::new(),
             diff_set: HashSet::new(),
-            sames: Vec::new(),
-            same_set: HashSet::new(),
             path_prev: Vec::new(),
         }
     }
@@ -411,156 +405,5 @@ impl Solver {
             }
             self.restore(snap);
         }
-    }
-
-    // --- Rose pair branching ---
-
-    /// Branch on a rose cell pair (c1, c2): try SAME, then try DIFF.
-    pub(crate) fn branch_on_pair(&mut self, c1: CellId, c2: CellId) {
-        let in_same_comp = self.curr_comp_id[c1] == self.curr_comp_id[c2];
-
-        if !in_same_comp {
-            // --- Branch 1: SAME (they end up in the same piece) ---
-            // Record the constraint instead of fixing a connecting path: the
-            // DIFF branch excludes every same-piece solution, so SAME must
-            // keep all of them.
-            let snap = self.snapshot();
-            self.debug_current_prop = "pair_same";
-            self.pair_branch.sames.push((c1, c2));
-            self.pair_branch.same_set.insert((c1, c2));
-            if self.propagate().is_ok() {
-                self.backtrack_edges();
-            }
-            self.restore(snap);
-        }
-
-        if self.solution_count >= 2 {
-            return;
-        }
-
-        // --- Branch 2: DIFF (force them into different pieces) ---
-        let snap = self.snapshot();
-        self.debug_current_prop = "pair_diff";
-        self.pair_branch.diffs.push((c1, c2));
-        self.pair_branch.diff_set.insert((c1, c2));
-        if self.propagate().is_ok() {
-            self.backtrack_edges();
-        }
-        self.restore(snap);
-    }
-
-    /// Select the best rose cell pair to branch on, if any pair scores
-    /// higher than the given edge_score threshold.
-    /// Uses a single DFS per type-0 rose cell to find cross-type pairs cheaply.
-    pub(crate) fn select_rose_pair(&mut self, edge_score: i32) -> Option<(CellId, CellId)> {
-        let pl = self.pair_layer.as_ref()?;
-        if self.curr_comp_id.is_empty() {
-            return None;
-        }
-
-        let rose_by_type: &[Vec<CellId>] = pl.rose_by_type();
-        if rose_by_type.len() < 2 {
-            return None;
-        }
-        let num_types = rose_by_type.len();
-        let sym = &self.cell_rose_sym;
-        let n = self.grid.num_cells();
-
-        // Precompute rose type count per component for scoring
-        let num_comp = self.curr_comp_sz.len();
-        let mut comp_rose_count: Vec<u8> = vec![0; num_comp];
-        for ci in 0..num_comp {
-            if ci >= self.comp_cells.len() {
-                break;
-            }
-            let mut mask: u8 = 0;
-            for &c in &self.comp_cells[ci] {
-                if sym[c] != u8::MAX {
-                    mask |= 1 << sym[c];
-                }
-            }
-            comp_rose_count[ci] = mask.count_ones() as u8;
-        }
-
-        let mut best_pair: Option<(CellId, CellId)> = None;
-        let mut best_pair_score: i32 = edge_score;
-
-        // Only search from type-0 cells (each pair (T0, Tx) is covered once)
-        for &c1 in &rose_by_type[0] {
-            let ci1 = self.curr_comp_id[c1];
-
-            // DFS from c1 through Uncut+Unknown, excluding type-0 cells
-            self.rose_visited[..n].fill(false);
-            self.pair_branch.path_prev.resize(n, None);
-            self.rose_visited[c1] = true;
-            self.stack_buf.clear();
-            self.stack_buf.push(c1);
-
-            while let Some(cur) = self.stack_buf.pop() {
-                let cur_sym = sym[cur];
-
-                // Skip type-0 cells (must be DIFF by rose rule)
-                if cur_sym != u8::MAX && cur_sym == 0 && cur != c1 {
-                    continue;
-                }
-
-                // Check if non-type-0 rose cell in different component
-                if cur_sym != u8::MAX {
-                    let ci2 = self.curr_comp_id[cur];
-                    if ci1 != ci2
-                        && !self.is_diff_inline(c1, cur)
-                        && !self.pair_branch.same_set.contains(&(c1, cur))
-                    {
-                        let mut dist = 0usize;
-                        let mut tmp = cur;
-                        while tmp != c1 {
-                            if let Some((p, _)) = self.pair_branch.path_prev[tmp] {
-                                dist += 1;
-                                tmp = p;
-                            } else {
-                                break;
-                            }
-                        }
-
-                        let mut score: i32 = 150;
-                        if dist <= 2 {
-                            score += 50;
-                        }
-                        if comp_rose_count[ci1] >= (num_types as u8) - 1 {
-                            score += 40;
-                        }
-                        if comp_rose_count[ci2] >= (num_types as u8) - 1 {
-                            score += 40;
-                        }
-
-                        if score > best_pair_score {
-                            best_pair_score = score;
-                            best_pair = Some((c1, cur));
-                        }
-
-                        if best_pair_score >= 280 {
-                            return best_pair;
-                        }
-                    }
-                }
-
-                // Expand DFS
-                for eid in self.grid.cell_edges(cur).into_iter().flatten() {
-                    if self.edges[eid] == EdgeState::Cut {
-                        continue;
-                    }
-                    let (a, b) = self.grid.edge_cells(eid);
-                    let other = if a == cur { b } else { a };
-                    if !self.grid.cell_exists[other] || self.rose_visited[other] {
-                        continue;
-                    }
-                    self.rose_visited[other] = true;
-                    self.pair_branch.path_prev[other] = Some((cur, eid));
-                    self.stack_buf.push(other);
-                }
-            }
-        }
-
-        best_pair
     }
 }

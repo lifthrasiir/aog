@@ -23,7 +23,6 @@ use std::collections::HashSet;
 pub struct Snapshot {
     pub edges: usize,
     pub diffs: usize,
-    pub sames: usize,
 }
 
 pub struct Solver {
@@ -286,7 +285,6 @@ impl Solver {
         Snapshot {
             edges: self.changed.len(),
             diffs: self.pair_branch.diffs.len(),
-            sames: self.pair_branch.sames.len(),
         }
     }
 

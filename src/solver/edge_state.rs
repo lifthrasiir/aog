@@ -159,10 +159,6 @@ impl Solver {
             let pair = self.pair_branch.diffs.pop().unwrap();
             self.pair_branch.diff_set.remove(&pair);
         }
-        while self.pair_branch.sames.len() > snap.sames {
-            let pair = self.pair_branch.sames.pop().unwrap();
-            self.pair_branch.same_set.remove(&pair);
-        }
     }
 
     /// Run `setup` to modify edge state. If setup returns true, propagate.

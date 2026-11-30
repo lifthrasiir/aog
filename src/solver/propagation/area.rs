@@ -1355,32 +1355,6 @@ impl Solver {
             }
         }
 
-        // Manual SAME constraint check: if two cells declared as SAME
-        // are in different components, they must still be connected via
-        // Uncut+Unknown edges, and every Unknown edge that all such
-        // connections pass through must be Uncut.
-        let mut same_forced = false;
-        for i in 0..self.pair_branch.sames.len() {
-            let (s1, s2) = self.pair_branch.sames[i];
-            let ci1 = self.curr_comp_id[s1];
-            let ci2 = self.curr_comp_id[s2];
-            if ci1 == ci2 {
-                continue; // Already in same component, constraint satisfied
-            }
-            let Some(bridges) = self.same_pair_bridges(s1, s2) else {
-                return Err(());
-            };
-            for e in bridges {
-                if !self.set_edge(e, EdgeState::Uncut) {
-                    return Err(());
-                }
-                same_forced = true;
-            }
-        }
-        if same_forced {
-            return Ok(true); // component state stale, re-run
-        }
-
         // === Solitude propagation ===
         // Each piece must have exactly one clue cell. Components without clue cells
         // must merge with a clue-bearing component. Sealed clue-less → contradiction.
@@ -1630,61 +1604,6 @@ impl Solver {
                 .cell_clues
                 .iter()
                 .all(|cl| matches!(cl, CellClue::Compass { .. }))
-    }
-
-    /// Unknown edges that every Uncut+Unknown path from `c1` to `c2` passes
-    /// through, or None when no such path exists.
-    fn same_pair_bridges(&mut self, c1: CellId, c2: CellId) -> Option<Vec<EdgeId>> {
-        let path = self.path_avoiding(c1, c2, None)?;
-        let mut bridges = Vec::new();
-        for e in path {
-            if self.edges[e] == EdgeState::Unknown && self.path_avoiding(c1, c2, Some(e)).is_none()
-            {
-                bridges.push(e);
-            }
-        }
-        Some(bridges)
-    }
-
-    /// Edges of some Uncut+Unknown path from `c1` to `c2` that avoids `skip`.
-    fn path_avoiding(
-        &mut self,
-        c1: CellId,
-        c2: CellId,
-        skip: Option<EdgeId>,
-    ) -> Option<Vec<EdgeId>> {
-        let n = self.grid.num_cells();
-        self.rose_visited[..n].fill(false);
-        self.pair_branch.path_prev.resize(n, None);
-        self.rose_visited[c1] = true;
-        self.stack_buf.clear();
-        self.stack_buf.push(c1);
-        while let Some(cur) = self.stack_buf.pop() {
-            if cur == c2 {
-                let mut path = Vec::new();
-                let mut at = c2;
-                while at != c1 {
-                    let (prev, e) = self.pair_branch.path_prev[at]?;
-                    path.push(e);
-                    at = prev;
-                }
-                return Some(path);
-            }
-            for eid in self.grid.cell_edges(cur).into_iter().flatten() {
-                if self.edges[eid] == EdgeState::Cut || Some(eid) == skip {
-                    continue;
-                }
-                let (a, b) = self.grid.edge_cells(eid);
-                let other = if a == cur { b } else { a };
-                if !self.grid.cell_exists[other] || self.rose_visited[other] {
-                    continue;
-                }
-                self.rose_visited[other] = true;
-                self.pair_branch.path_prev[other] = Some((cur, eid));
-                self.stack_buf.push(other);
-            }
-        }
-        None
     }
 
     pub(crate) fn flood_fill_decided(&mut self, start: CellId) {
@@ -2392,35 +2311,6 @@ mod tests {
             result.is_err(),
             "bricky: 4 cut edges at vertex should be contradiction"
         );
-    }
-
-    #[test]
-    fn same_pair_forces_bridges() {
-        // a1 and c1 must share a piece; every connection passes a1-b1 and
-        // b1-c1, while the b2 detour stays open.
-        let mut s = make_solver(
-            "\
-+---+---+
-| _ | _ |
-+ . + . +
-| _ . _ |
-+ . +---+
-| _ |
-+---+
-",
-        );
-        let (a1, c1) = (s.grid.cell_id(0, 0), s.grid.cell_id(2, 0));
-        s.pair_branch.sames.push((a1, c1));
-        s.pair_branch.same_set.insert((a1, c1));
-        let mut ok = Ok(true);
-        while ok == Ok(true) {
-            ok = s.propagate_area_bounds();
-        }
-
-        assert_eq!(ok, Ok(false));
-        assert_eq!(s.edges[s.grid.h_edge(0, 0)], EdgeState::Uncut);
-        assert_eq!(s.edges[s.grid.h_edge(1, 0)], EdgeState::Uncut);
-        assert_eq!(s.edges[s.grid.v_edge(1, 0)], EdgeState::Unknown);
     }
 
     #[test]

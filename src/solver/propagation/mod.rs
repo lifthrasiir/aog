@@ -76,8 +76,8 @@ impl PropagationState {
 }
 
 impl Solver {
-    /// Check if all currently-decided edges, and the SAME/DIFF pairs from
-    /// pair branching, are consistent with the known solution.
+    /// Check if all currently-decided edges, and the DIFF pairs from
+    /// branching, are consistent with the known solution.
     /// Used for debug tracing of false contradictions. This includes probe
     /// assignments, so a probe of the wrong value is never on the path.
     pub(crate) fn on_solution_path(&self) -> bool {
@@ -97,7 +97,7 @@ impl Solver {
         if !edges_ok {
             return false;
         }
-        if self.pair_branch.sames.is_empty() && self.pair_branch.diffs.is_empty() {
+        if self.pair_branch.diffs.is_empty() {
             return true;
         }
         // Pieces of the known solution, joined over its Uncut edges.
@@ -109,8 +109,7 @@ impl Solver {
             }
         }
         let same = |a: CellId, b: CellId| uf.find(a).0 == uf.find(b).0;
-        self.pair_branch.sames.iter().all(|&(a, b)| same(a, b))
-            && self.pair_branch.diffs.iter().all(|&(a, b)| !same(a, b))
+        self.pair_branch.diffs.iter().all(|&(a, b)| !same(a, b))
     }
 
     pub(crate) fn propagate(&mut self) -> Result<bool, ()> {

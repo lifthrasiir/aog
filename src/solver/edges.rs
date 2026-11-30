@@ -43,12 +43,12 @@ impl EdgeSelectionCache {
 }
 
 impl Solver {
-    fn select_edge(&mut self) -> Option<(EdgeId, i32)> {
+    fn select_edge(&mut self) -> Option<EdgeId> {
         let num_edges = self.grid.num_edges();
         if self.curr_comp_id.is_empty() {
             for e in 0..num_edges {
                 if self.edges[e] == EdgeState::Unknown {
-                    return Some((e, 0));
+                    return Some(e);
                 }
             }
             return None;
@@ -315,7 +315,7 @@ impl Solver {
 
             if score > best_score {
                 best_score = score;
-                best_e = Some((e, score));
+                best_e = Some(e);
                 if score >= 200 {
                     break;
                 }
@@ -409,8 +409,8 @@ impl Solver {
         }
 
         // Edge selection
-        let (e, best_edge_score) = match self.select_edge() {
-            Some((e, score)) => (e, score),
+        let e = match self.select_edge() {
+            Some(e) => e,
             None => {
                 self.search_depth -= 1;
                 return;
@@ -432,15 +432,6 @@ impl Solver {
             if !pairs.is_empty() {
                 self.branch_compass_flat(pairs);
                 self.search_depth -= 1;
-                return;
-            }
-        }
-
-        // Pair branching: for rose puzzles, try branching on cell pairs
-        // before falling back to edge branching.
-        if self.rose_bits_all != 0 && self.pair_layer.is_some() && self.curr_unknown <= 80 {
-            if let Some((c1, c2)) = self.select_rose_pair(best_edge_score) {
-                self.branch_on_pair(c1, c2);
                 return;
             }
         }
