@@ -1120,6 +1120,143 @@ impl Solver {
         Ok(false)
     }
 
+    /// Area intervals through inequality and difference clues, to a fixpoint.
+    /// Each component's final area lies in [lo, hi] (current size and
+    /// growth potential, area bounds); a clue between two components narrows
+    /// both. The narrowed bounds are stored in `curr_min_area`/`curr_max_area`
+    /// for later steps, a component at its maximum is sealed, and one below
+    /// its minimum with a single exit is extended.
+    fn propagate_area_intervals(&mut self, num_comp: usize) -> Result<bool, ()> {
+        // (smaller, larger) component pairs and (a, b, d) differences.
+        let mut lt: Vec<(usize, usize)> = Vec::new();
+        let mut diffs: Vec<(usize, usize, usize)> = Vec::new();
+        for cl in &self.puzzle.edge_clues {
+            let (c1, c2) = self.grid.edge_cells(cl.edge);
+            if !self.grid.cell_exists[c1] || !self.grid.cell_exists[c2] {
+                continue;
+            }
+            let (a, b) = (self.curr_comp_id[c1], self.curr_comp_id[c2]);
+            if a == b {
+                continue;
+            }
+            match cl.kind {
+                EdgeClueKind::Inequality { smaller_first: true } => lt.push((a, b)),
+                EdgeClueKind::Inequality { smaller_first: false } => lt.push((b, a)),
+                EdgeClueKind::Diff { value } => diffs.push((a, b, value)),
+                _ => {}
+            }
+        }
+        if lt.is_empty() && diffs.is_empty() {
+            return Ok(false);
+        }
+
+        let mut involved = vec![false; num_comp];
+        for &(a, b) in &lt {
+            involved[a] = true;
+            involved[b] = true;
+        }
+        for &(a, b, _) in &diffs {
+            involved[a] = true;
+            involved[b] = true;
+        }
+        let mut lo = vec![0usize; num_comp];
+        let mut hi = vec![usize::MAX; num_comp];
+        for ci in 0..num_comp {
+            if !involved[ci] {
+                continue;
+            }
+            let sz = self.curr_comp_sz[ci];
+            if self.is_sealed(ci) {
+                lo[ci] = sz;
+                hi[ci] = sz;
+            } else {
+                lo[ci] = self.prop.curr_min_area[ci].max(sz);
+                hi[ci] = self.prop.curr_max_area[ci].min(self.growth_potential(ci));
+            }
+            if let Some(t) = self.curr_target_area[ci] {
+                lo[ci] = lo[ci].max(t);
+                hi[ci] = hi[ci].min(t);
+            }
+            if lo[ci] > hi[ci] {
+                return Err(());
+            }
+        }
+
+        let mut changed = true;
+        let mut rounds = 0;
+        while changed && rounds < 4 * num_comp + 4 {
+            changed = false;
+            rounds += 1;
+            for &(s, l) in &lt {
+                if hi[l] == 0 || lo[s] + 1 > hi[l] {
+                    return Err(());
+                }
+                if hi[s] > hi[l] - 1 {
+                    hi[s] = hi[l] - 1;
+                    changed = true;
+                }
+                if lo[l] < lo[s] + 1 {
+                    lo[l] = lo[s] + 1;
+                    changed = true;
+                }
+            }
+            for &(a, b, d) in &diffs {
+                for (x, y) in [(a, b), (b, a)] {
+                    // x is in {y - d, y + d} for some y in [lo[y], hi[y]].
+                    let mut nlo = lo[y].saturating_sub(d).max(1);
+                    let mut nhi = hi[y].saturating_add(d);
+                    // The lower branch is empty below or above x's range.
+                    let low_branch_ok =
+                        hi[y] >= d + 1 && lo[x] <= hi[y] - d && hi[x] + d >= lo[y];
+                    if !low_branch_ok {
+                        nlo = nlo.max(lo[y] + d);
+                    }
+                    let high_branch_ok = lo[x] <= hi[y].saturating_add(d) && hi[x] >= lo[y] + d;
+                    if !high_branch_ok {
+                        nhi = nhi.min(hi[y].saturating_sub(d));
+                    }
+                    if nlo > lo[x] {
+                        lo[x] = nlo;
+                        changed = true;
+                    }
+                    if nhi < hi[x] {
+                        hi[x] = nhi;
+                        changed = true;
+                    }
+                    if lo[x] > hi[x] {
+                        return Err(());
+                    }
+                }
+            }
+        }
+
+        let mut ef = EdgeForcer::new();
+        for ci in 0..num_comp {
+            if !involved[ci] || self.is_sealed(ci) {
+                continue;
+            }
+            self.prop.curr_min_area[ci] = self.prop.curr_min_area[ci].max(lo[ci]);
+            self.prop.curr_max_area[ci] = self.prop.curr_max_area[ci].min(hi[ci]);
+            if lo[ci] == hi[ci] && self.curr_target_area[ci].is_none() {
+                self.curr_target_area[ci] = Some(lo[ci]);
+            }
+            let sz = self.curr_comp_sz[ci];
+            let unknown: Vec<EdgeId> = self.prop.growth_edges[ci]
+                .iter()
+                .copied()
+                .filter(|&e| self.edges[e] == EdgeState::Unknown)
+                .collect();
+            if sz >= hi[ci] {
+                for e in unknown {
+                    ef.force_cut(e);
+                }
+            } else if sz < lo[ci] && unknown.len() == 1 {
+                ef.force_uncut(unknown[0]);
+            }
+        }
+        ef.apply(self)
+    }
+
     fn propagate_diff_clues(&mut self, _num_comp: usize) -> Result<bool, ()> {
         // Diff clues: when one side is sealed, propagate target area to the other side
         let mut progress = false;
@@ -1290,6 +1427,7 @@ impl Solver {
         step!(self.propagate_boxy_nonboxy(num_comp));
         step!(self.propagate_inequality_clues(num_comp));
         step!(self.propagate_diff_clues(num_comp));
+        step!(self.propagate_area_intervals(num_comp));
 
         if self.puzzle.rules.size_separation {
             for e in 0..self.grid.num_edges() {
