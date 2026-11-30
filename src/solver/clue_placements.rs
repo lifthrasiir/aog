@@ -142,6 +142,17 @@ impl Solver {
         own: usize,
         clue_at: &[Option<usize>],
     ) -> bool {
+        // Global per-piece rules decided by the piece alone.
+        if cells.len() < self.eff_min_area || cells.len() > self.eff_max_area {
+            return false;
+        }
+        let rules = &self.puzzle.rules;
+        if rules.boxy || rules.non_boxy {
+            let rect = polyomino::is_rectangular_shape(shape);
+            if (rules.boxy && !rect) || (rules.non_boxy && rect) {
+                return false;
+            }
+        }
         let mut rose_seen = 0u64;
         for &c in cells {
             let Some(j) = clue_at[c] else { continue };
