@@ -74,9 +74,15 @@ impl Solver {
         }
     }
 
-    /// General: free polyominoes for all sizes in [eff_min_area, eff_max_area], capped at 5.
+    /// General: free polyominoes for all sizes in [eff_min_area, eff_max_area],
+    /// capped at 5, or at 8 when every piece has the same size (369 octominoes).
     fn populate_general(&mut self) {
-        if self.eff_max_area > 5 || self.eff_max_area < 1 {
+        let cap = if self.eff_min_area == self.eff_max_area {
+            8
+        } else {
+            5
+        };
+        if self.eff_max_area > cap || self.eff_max_area < 1 {
             return;
         }
         let mut seen: HashSet<Vec<(i32, i32)>> = HashSet::new();
