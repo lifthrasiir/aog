@@ -117,12 +117,22 @@ impl Solver {
                     CellClue::Palisade { kind, .. } => {
                         let mut num_cut = 0usize;
                         let mut cut_mask = 0u8;
-                        for (k, eid) in self.grid.cell_edges(cid).into_iter().flatten().enumerate()
+                        // Bit k must follow News::into_array order (see pattern_at_rotation);
+                        // edges outside the grid count as split.
+                        for (k, eid) in self
+                            .grid
+                            .cell_edges(cid)
+                            .into_array()
+                            .into_iter()
+                            .enumerate()
                         {
-                            let (c1, c2) = self.grid.edge_cells(eid);
-                            let other = if c1 == cid { c2 } else { c1 };
-                            if !self.grid.cell_exists[other] || cells.binary_search(&other).is_err()
-                            {
+                            let is_cut = eid.map_or(true, |eid| {
+                                let (c1, c2) = self.grid.edge_cells(eid);
+                                let other = if c1 == cid { c2 } else { c1 };
+                                !self.grid.cell_exists[other]
+                                    || cells.binary_search(&other).is_err()
+                            });
+                            if is_cut {
                                 num_cut += 1;
                                 cut_mask |= 1 << k;
                             }
