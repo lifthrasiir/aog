@@ -19,8 +19,12 @@ struct Group {
 
 struct GroupedSearch {
     groups: Vec<Group>,
-    /// Adjacency over existing cells, not crossing pre-cut edges.
+    /// Adjacency over existing cells, not crossing Cut edges.
     adj: Vec<Vec<CellId>>,
+    /// Neighbours across already-decided Uncut edges (same piece).
+    uncut_adj: Vec<Vec<CellId>>,
+    /// Edge states before the search; leaves overwrite `Solver::edges`.
+    init_edges: Vec<EdgeState>,
     /// Owning group of each cell, `usize::MAX` if free.
     owner: Vec<usize>,
     /// For each cell, the group whose anchor it is (`usize::MAX` otherwise).
@@ -56,7 +60,10 @@ impl Solver {
         groups.sort_by_key(|g| g.area);
 
         let n = self.grid.num_cells();
+        // Respect the edges decided by the initial propagation (which may
+        // encode clues, e.g. single-piece watchtowers).
         let mut adj = vec![Vec::new(); n];
+        let mut uncut_adj = vec![Vec::new(); n];
         let mut existing = Vec::new();
         for c in 0..n {
             if !self.grid.cell_exists[c] {
@@ -64,13 +71,16 @@ impl Solver {
             }
             existing.push(c);
             for eid in self.grid.cell_edges(c).into_iter().flatten() {
-                if self.is_pre_cut[eid] {
+                if self.edges[eid] == EdgeState::Cut {
                     continue;
                 }
                 let (c1, c2) = self.grid.edge_cells(eid);
                 let other = if c1 == c { c2 } else { c1 };
                 if self.grid.cell_exists[other] {
                     adj[c].push(other);
+                    if self.edges[eid] == EdgeState::Uncut {
+                        uncut_adj[c].push(other);
+                    }
                 }
             }
         }
@@ -85,6 +95,8 @@ impl Solver {
         let mut s = GroupedSearch {
             groups,
             adj,
+            uncut_adj,
+            init_edges: self.edges.clone(),
             owner: vec![usize::MAX; n],
             anchor_of,
             existing,
@@ -148,7 +160,9 @@ impl Solver {
     fn grouped_grow(&mut self, s: &mut GroupedSearch, gi: usize, mut untried: Vec<CellId>) {
         let area = s.groups[gi].area;
         if s.cur.len() == area {
-            if s.groups[gi].anchors.iter().all(|&a| s.owner[a] == gi) && s.free_region_ok(gi + 1)
+            if s.groups[gi].anchors.iter().all(|&a| s.owner[a] == gi)
+                && s.closed_under_uncut(gi)
+                && s.free_region_ok(gi + 1)
             {
                 let saved = std::mem::take(&mut s.cur);
                 self.grouped_place(s, gi + 1);
@@ -197,18 +211,26 @@ impl Solver {
         for &c in &s.existing {
             cells_of[s.owner[c]].push(c);
         }
+        let mut edges = s.init_edges.clone();
         for &c in &s.existing {
             for eid in self.grid.cell_edges(c).into_iter().flatten() {
                 let (c1, c2) = self.grid.edge_cells(eid);
                 let other = if c1 == c { c2 } else { c1 };
-                self.edges[eid] = if !self.grid.cell_exists[other] || s.owner[other] != s.owner[c]
-                {
+                let want = if !self.grid.cell_exists[other] || s.owner[other] != s.owner[c] {
                     EdgeState::Cut
                 } else {
                     EdgeState::Uncut
                 };
+                // A Cut edge decided before the search (pre-cut or
+                // propagated) cannot lie inside a piece.
+                if s.init_edges[eid] != EdgeState::Unknown && s.init_edges[eid] != want {
+                    return;
+                }
+                edges[eid] = want;
             }
         }
+        self.edges = edges;
+        self.uncut_epoch += 1;
         let pieces: Vec<Piece> = cells_of
             .into_iter()
             .zip(&s.groups)
@@ -262,6 +284,13 @@ impl GroupedSearch {
             }
         }
         unreached <= left
+    }
+
+    /// Every Uncut edge leaving the current piece must stay inside it.
+    fn closed_under_uncut(&self, gi: usize) -> bool {
+        self.cur
+            .iter()
+            .all(|&c| self.uncut_adj[c].iter().all(|&o| self.owner[o] == gi))
     }
 
     /// Check that the free cells can still be covered by groups `from..`:

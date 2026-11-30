@@ -1506,21 +1506,20 @@ impl Solver {
 
         // Phase 2: Compass-aware isolation check.
         // For each compass cell, compute max reach in each specified direction.
-        // Cells outside ALL compass reaches that form a small connected group
-        // (via non-Cut edges, skipping sealed cells) are contradictions.
+        // Cells outside ALL compass reaches cannot exist if every piece needs
+        // a compass clue.
         if self.has_compass_clue {
-            self.check_compass_isolation(num_comp)?;
+            self.check_compass_isolation()?;
         }
 
         Ok(())
     }
 
-    /// Check if cells outside all compass bounding boxes form groups that
-    /// are too small to be valid pieces. A compass cell with N=v means the
-    /// piece can have at most v cells north of it. Any cell beyond row
-    /// (compass_row - v) is definitely NOT reachable by that compass piece
-    /// (any connected path would require > v north cells).
-    fn check_compass_isolation(&mut self, num_comp: usize) -> Result<(), ()> {
+    /// Check that cells outside all compass bounding boxes can belong to
+    /// some piece. A compass cell with N=v means the piece can have at most
+    /// v cells north of it, so any cell beyond row (compass_row - v) is not
+    /// reachable by that compass piece.
+    fn check_compass_isolation(&mut self) -> Result<(), ()> {
         let n = self.grid.num_cells();
 
         // Collect compass reach bounds: for each compass cell, compute
@@ -1591,67 +1590,33 @@ impl Solver {
             }
         }
 
-        // Find connected groups of non-covered, non-sealed cells
-        // Reuse comp_buf as visited (already filled from Phase 1, re-fill)
-        self.prop.comp_buf[..n].fill(usize::MAX);
-
-        // Compute max min_area among compass-covered components for threshold
-        let mut max_compass_min = 0usize;
-        for ci in 0..num_comp {
-            if self.is_growing(ci) && self.prop.curr_min_area.len() > ci {
-                max_compass_min = max_compass_min.max(self.prop.curr_min_area[ci]);
-            }
+        // An uncovered cell can still join a piece without a compass clue
+        // (possibly through covered cells), so this is only a contradiction
+        // when every piece must contain a compass clue.
+        if !self.every_piece_has_compass() {
+            return Ok(());
         }
-        if max_compass_min <= 1 {
-            return Ok(()); // Nothing useful to check
-        }
-
         for c in 0..n {
-            if !self.grid.cell_exists[c]
-                || compass_covered[c]
-                || self.prop.comp_buf[c] != usize::MAX
+            if self.grid.cell_exists[c]
+                && !compass_covered[c]
+                && self.is_growing(self.curr_comp_id[c])
             {
-                continue;
-            }
-            let ci = self.curr_comp_id[c];
-            if !self.is_growing(ci) {
-                continue;
-            }
-
-            // BFS through non-Cut edges, skipping covered and sealed cells
-            let mut group_size = 0usize;
-            self.q_buf.clear();
-            self.q_buf.push(c);
-            self.prop.comp_buf[c] = 0;
-            while let Some(cur) = self.q_buf.pop() {
-                group_size += 1;
-                for eid in self.grid.cell_edges(cur).into_iter().flatten() {
-                    if self.edges[eid] == EdgeState::Cut {
-                        continue;
-                    }
-                    let (c1, c2) = self.grid.edge_cells(eid);
-                    let other = if c1 == cur { c2 } else { c1 };
-                    if !self.grid.cell_exists[other]
-                        || compass_covered[other]
-                        || self.prop.comp_buf[other] != usize::MAX
-                    {
-                        continue;
-                    }
-                    let oci = self.curr_comp_id[other];
-                    if !self.is_growing(oci) {
-                        continue;
-                    }
-                    self.prop.comp_buf[other] = 0;
-                    self.q_buf.push(other);
-                }
-            }
-
-            if group_size < max_compass_min {
                 return Err(());
             }
         }
-
         Ok(())
+    }
+
+    /// Solitude with only compass clues: each piece holds exactly one clue
+    /// cell, which is a compass.
+    fn every_piece_has_compass(&self) -> bool {
+        self.puzzle.rules.solitude
+            && !self.puzzle.cell_clues.is_empty()
+            && self
+                .puzzle
+                .cell_clues
+                .iter()
+                .all(|cl| matches!(cl, CellClue::Compass { .. }))
     }
 
     /// Check if two cells can be connected via Uncut+Unknown edges (BFS).
@@ -1777,10 +1742,11 @@ impl Solver {
 
         let min_area = 1 + (nv + sv).max(ev + wv);
 
+        // A strip piece's area is exact only if both of its lengths are known.
         let mut exact_area = None;
-        if e == Some(0) && w == Some(0) {
+        if e == Some(0) && w == Some(0) && n.is_some() && s.is_some() {
             exact_area = Some(1 + nv + sv);
-        } else if n == Some(0) && s == Some(0) {
+        } else if n == Some(0) && s == Some(0) && e.is_some() && w.is_some() {
             exact_area = Some(1 + ev + wv);
         }
 

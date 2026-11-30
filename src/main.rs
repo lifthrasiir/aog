@@ -454,6 +454,50 @@ shape bank T L
     }
 
     #[test]
+    fn cells_outside_compass_reach_may_join_area_pieces() {
+        // b1 and c2 (both 6) share a piece through cells no compass reaches.
+        let (count, _) = solve_input(
+            "+---+---+---+---+\n\
+             | _ . _ . _ . _ |\n\
+             + . +---+ . + . +\n\
+             | 6 . _ . _ . _ |\n\
+             +---+ . + . # . +\n\
+             |N0 . 6 .W0 . _ |\n\
+             +---+---+---+---+\n",
+        );
+        assert!(count >= 1);
+    }
+
+    #[test]
+    fn compass_placement_with_free_cells_west() {
+        // Whole row, or {a1} + {a2..a5}: both satisfy E2 at a3.
+        let (count, _) = solve_input(
+            "size separation\nmismatch\n\
+             +---+---+---+---+---+\n\
+             | _ . _ .E2 . _ . _ |\n\
+             +---+---+---+---+---+\n",
+        );
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn single_piece_watchtower_holds_in_grouped_search() {
+        // The "!" vertex forces b1, b2, c1, c2 into one piece; only one of
+        // the two 5/7 splits satisfies it.
+        let (count, _) = solve_input(
+            "solitude\n\
+             +---+---+---+---+\n\
+             | _ . _ . _ . _ |\n\
+             + . + . + . + . +\n\
+             | _ . 5 . _ . 7 |\n\
+             + . ! . + . + . +\n\
+             | _ . _ . _ | _ |\n\
+             +---+---+---+---+\n",
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn no_solution_when_impossible() {
         // 1x2 grid, minimum 4 → impossible
         let (count, output) = solve_input(

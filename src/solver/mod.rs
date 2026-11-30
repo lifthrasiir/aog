@@ -437,7 +437,9 @@ impl Solver {
 
     /// Watchtower !(value=1) replacement on 4-cell vertices:
     /// Every cell must belong to a piece, so value=1 always means 0 cut edges.
-    /// Force all 4 surrounding edges to Uncut and remove the clue.
+    /// Force all 4 surrounding edges to Uncut and drop the clue from edge
+    /// selection. The clue itself stays for validation: paths that build
+    /// pieces directly do not go through these edges.
     /// (For border vertices with fewer cells, keep the clue for proper propagation.)
     fn apply_watchtower_value_one_optimization(&mut self) {
         let cell_pair_indices: [(usize, usize); 4] = [(0, 1), (0, 2), (1, 3), (2, 3)];
@@ -473,18 +475,9 @@ impl Solver {
                 let _ = self.set_edge(eid, EdgeState::Uncut);
             }
         }
-        // Remove replaced clues (in reverse order to preserve indices)
-        for &idx in remove_indices.iter().rev() {
-            self.puzzle.vertex_clues.remove(idx);
-        }
-        if !remove_indices.is_empty() {
-            // Rebuild watchtower_vertices set
-            self.edge_selection.watchtower_vertices = self
-                .puzzle
-                .vertex_clues
-                .iter()
-                .map(|cl| cl.vertex)
-                .collect();
+        for &idx in &remove_indices {
+            let v = self.puzzle.vertex_clues[idx].vertex;
+            self.edge_selection.watchtower_vertices.remove(&v);
         }
     }
 
