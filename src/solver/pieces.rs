@@ -369,6 +369,8 @@ impl Solver {
             )
         }) || self.puzzle.rules.size_separation
             || self.puzzle.rules.mingle_shape
+            || self.puzzle.rules.bricky
+            || self.puzzle.rules.loopy
             || !self.puzzle.vertex_clues.is_empty();
 
         // Pre-compute watchtower vertex data for row_check
@@ -459,6 +461,25 @@ impl Solver {
         let check_size_sep = self.puzzle.rules.size_separation;
         let check_mingle = self.puzzle.rules.mingle_shape;
 
+        // Bricky/loopy: the four cells around each vertex ([NW, NE, SW, SE],
+        // None for missing or outside), checked once all are placed.
+        let bricky = self.puzzle.rules.bricky;
+        let loopy = self.puzzle.rules.loopy;
+        let rows = self.grid.rows;
+        let cols = self.grid.cols;
+        let vertex_cells: Vec<[Option<CellId>; 4]> = if bricky || loopy {
+            (0..=rows)
+                .flat_map(|i| (0..=cols).map(move |j| (i, j)))
+                .map(|(i, j)| {
+                    self.grid
+                        .vertex_cells(i, j)
+                        .map(|c| c.filter(|&c| self.grid.cell_exists[c]))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let mut row_check_buf = vec![usize::MAX; self.grid.num_cells()];
         let mut row_check = |solution: &[usize]| -> bool {
             // Rebuild cell→piece mapping from solution
@@ -530,6 +551,29 @@ impl Solver {
                     }
                     if placements[solution[p1]].canonical == placements[solution[p2]].canonical {
                         return false;
+                    }
+                }
+            }
+
+            // Bricky/loopy at the corners of the piece just placed.
+            if bricky || loopy {
+                let last = &placements[*solution.last().unwrap()];
+                for &c in &last.cells {
+                    let (r, col) = (c / cols, c % cols);
+                    for (i, j) in [(r, col), (r, col + 1), (r + 1, col), (r + 1, col + 1)] {
+                        let vc = &vertex_cells[i * (cols + 1) + j];
+                        let piece = |x: Option<CellId>| x.map(|c| row_check_buf[c]);
+                        if vc.iter().any(|&x| piece(x) == Some(usize::MAX)) {
+                            continue; // not all placed yet
+                        }
+                        let [nw, ne, sw, se] = vc.map(piece);
+                        let split = [(nw, ne), (sw, se), (nw, sw), (ne, se)]
+                            .iter()
+                            .filter(|(a, b)| a != b)
+                            .count();
+                        if (bricky && split == 4) || (loopy && split == 3) {
+                            return false;
+                        }
                     }
                 }
             }
