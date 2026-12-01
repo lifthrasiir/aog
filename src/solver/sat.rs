@@ -13,7 +13,7 @@ use crate::polyomino;
 use crate::types::*;
 
 /// Lets CaDiCaL stop when the solver is told to.
-struct StopFlag(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+pub(super) struct StopFlag(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
 
 impl cadical::Callbacks for StopFlag {
     fn terminate(&mut self) -> bool {
@@ -23,17 +23,23 @@ impl cadical::Callbacks for StopFlag {
     }
 }
 
-struct Sat {
-    solver: cadical::Solver<StopFlag>,
+pub(super) struct Sat {
+    pub(super) solver: cadical::Solver<StopFlag>,
     /// Variable of each edge between existing cells (0 when none).
-    var: Vec<i32>,
+    pub(super) var: Vec<i32>,
     /// Edges with a variable.
-    real: Vec<EdgeId>,
+    pub(super) real: Vec<EdgeId>,
+    /// Last variable allocated.
+    pub(super) top: i32,
+    /// Anchor cells, see `sat_anchor`.
+    pub(super) anchors: Vec<CellId>,
+    /// `member[k][c]`: cell c lies in the piece of anchor k (0: never).
+    pub(super) member: Vec<Vec<i32>>,
 }
 
 impl Sat {
     /// Literal "edge e is Cut" (or Uncut when `cut` is false).
-    fn lit(&self, e: EdgeId, cut: bool) -> i32 {
+    pub(super) fn lit(&self, e: EdgeId, cut: bool) -> i32 {
         if cut {
             self.var[e]
         } else {
@@ -43,9 +49,9 @@ impl Sat {
 }
 
 /// Pieces of a model: cell -> piece index, and the cells of each piece.
-struct Parts {
-    of: Vec<usize>,
-    cells: Vec<Vec<CellId>>,
+pub(super) struct Parts {
+    pub(super) of: Vec<usize>,
+    pub(super) cells: Vec<Vec<CellId>>,
 }
 
 impl Solver {
@@ -60,6 +66,16 @@ impl Solver {
     pub(crate) fn solve_sat(&mut self) -> bool {
         let mut sat = self.build_sat();
         sat.solver.set_callbacks(Some(StopFlag(self.stop.clone())));
+        // Debugging aid: with --solution-kill, AOG_SAT_FIX pins the known
+        // solution, so "No solution" means some clause is unsound.
+        if !self.debug_known_solution.is_empty() && std::env::var_os("AOG_SAT_FIX").is_some() {
+            for &e in &sat.real.clone() {
+                let st = self.debug_known_solution[e];
+                if st != EdgeState::Unknown {
+                    sat.solver.add_clause([sat.lit(e, st == EdgeState::Cut)]);
+                }
+            }
+        }
         let started = std::time::Instant::now();
         let mut rounds = 0usize;
         let mut found: Vec<(Vec<Piece>, Vec<usize>)> = Vec::new();
@@ -85,6 +101,9 @@ impl Solver {
             let mut added = self.sat_consistency(&mut sat, &cut, &parts);
             if added == 0 {
                 added = self.sat_piece_rules(&mut sat, &cut, &parts);
+            }
+            if added == 0 {
+                added = self.sat_group_rules(&mut sat, &cut, &parts);
             }
             if added == 0 {
                 let pieces = self.sat_pieces(&parts);
@@ -143,10 +162,14 @@ impl Solver {
                 *v = real.len() as i32;
             }
         }
+        let top = real.len() as i32;
         let mut sat = Sat {
             solver: cadical::Solver::<StopFlag>::new(),
             var,
             real,
+            top,
+            anchors: Vec::new(),
+            member: Vec::new(),
         };
         // Decided edges.
         for &e in &sat.real.clone() {
@@ -158,6 +181,7 @@ impl Solver {
         }
         self.sat_vertex_clauses(&mut sat);
         self.sat_palisade_clauses(&mut sat);
+        self.sat_anchor_clauses(&mut sat);
         sat
     }
 
@@ -332,7 +356,7 @@ impl Solver {
 
     /// A Cut edge inside a piece: it is Uncut, or the path around it breaks.
     fn sat_consistency(&self, sat: &mut Sat, cut: &[bool], parts: &Parts) -> usize {
-        let mut added = 0;
+        let mut added = self.sat_anchor_consistency(sat, parts);
         for &e in &sat.real {
             let (a, b) = self.grid.edge_cells(e);
             if cut[e] && parts.of[a] == parts.of[b] {
@@ -460,6 +484,100 @@ impl Solver {
             }
         }
         added
+    }
+
+    /// Rules on several pieces at once: size separation, mingle shape,
+    /// mismatch, match, edge clues and watchtowers. A violation excludes the
+    /// pieces involved, not the whole model: one of them is not exactly
+    /// what it is now.
+    fn sat_group_rules(&self, sat: &mut Sat, cut: &[bool], parts: &Parts) -> usize {
+        let rules = &self.puzzle.rules;
+        let pieces = self.sat_pieces(parts);
+        let mut bad: Vec<Vec<usize>> = Vec::new();
+        if rules.size_separation || rules.mingle_shape {
+            let mut pairs = std::collections::HashSet::new();
+            for &e in &sat.real {
+                let (a, b) = self.grid.edge_cells(e);
+                let (p, q) = (parts.of[a], parts.of[b]);
+                if cut[e] && p != q && pairs.insert((p.min(q), p.max(q))) {
+                    let (x, y) = (&pieces[p], &pieces[q]);
+                    if (rules.size_separation && x.area == y.area)
+                        || (rules.mingle_shape && x.canonical == y.canonical)
+                    {
+                        bad.push(vec![p, q]);
+                    }
+                }
+            }
+        }
+        for clue in &self.puzzle.edge_clues {
+            let (a, b) = self.grid.edge_cells(clue.edge);
+            if !self.grid.cell_exists[a] || !self.grid.cell_exists[b] {
+                continue;
+            }
+            let (p, q) = (parts.of[a], parts.of[b]);
+            if p == q {
+                continue; // left to the consistency clauses
+            }
+            let (x, y) = (&pieces[p], &pieces[q]);
+            let ok = match clue.kind {
+                EdgeClueKind::Delta => x.canonical != y.canonical,
+                EdgeClueKind::Gemini => x.canonical == y.canonical,
+                EdgeClueKind::Inequality { smaller_first } => {
+                    if smaller_first {
+                        x.area < y.area
+                    } else {
+                        y.area < x.area
+                    }
+                }
+                EdgeClueKind::Diff { value } => x.area.abs_diff(y.area) == value,
+            };
+            if !ok {
+                bad.push(vec![p, q]);
+            }
+        }
+        if rules.mismatch {
+            let mut first = std::collections::HashMap::new();
+            for (p, piece) in pieces.iter().enumerate() {
+                if let Some(&q) = first.get(&piece.canonical) {
+                    bad.push(vec![q, p]);
+                } else {
+                    first.insert(&piece.canonical, p);
+                }
+            }
+        }
+        if rules.match_all {
+            for (p, piece) in pieces.iter().enumerate().skip(1) {
+                if piece.canonical != pieces[0].canonical {
+                    bad.push(vec![0, p]);
+                }
+            }
+        }
+        for clue in &self.puzzle.vertex_clues {
+            let (vi, vj) = self.grid.vertex_pos(clue.vertex);
+            let mut around: Vec<usize> = self
+                .grid
+                .vertex_cells(vi, vj)
+                .into_iter()
+                .flatten()
+                .filter(|&c| self.grid.cell_exists[c])
+                .map(|c| parts.of[c])
+                .collect();
+            around.sort_unstable();
+            around.dedup();
+            if around.len() != clue.value {
+                bad.push(around);
+            }
+        }
+        for group in &bad {
+            let mut clause = Vec::new();
+            for &p in group {
+                clause.extend(self.sat_not_piece(sat, cut, &parts.cells[p], &parts.of));
+            }
+            clause.sort_unstable();
+            clause.dedup();
+            sat.solver.add_clause(clause);
+        }
+        bad.len()
     }
 
     /// Tree edges of a connected part of `k` cells grown from `start`.

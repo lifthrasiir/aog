@@ -334,12 +334,18 @@ shape bank T L
             .join("\n")
     }
 
-    fn test_sample_file(path: &std::path::Path) {
+    fn test_sample_file(path: &std::path::Path, use_sat: bool) {
         let content = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("failed to read {}: {}", path.display(), e));
 
         let Some((timeout_secs, expected)) = parse_sample_solution(&content) else {
             return; // no recognized header or explicitly skipped
+        };
+        // Sample timeouts are tuned for the native search.
+        let timeout_secs = if use_sat {
+            timeout_secs.max(10)
+        } else {
+            timeout_secs
         };
 
         let path_display = path.display().to_string();
@@ -355,6 +361,9 @@ shape bank T L
                 let mut s = solver::Solver::new(p.puzzle, p.grid);
                 for e in p.pre_cut_edges {
                     s.mark_pre_cut(e);
+                }
+                if use_sat {
+                    s.only_sat = true;
                 }
                 let count = s.solve();
                 let (first, best) = if count == 0 {
@@ -452,7 +461,34 @@ shape bank T L
             if path.extension().and_then(|e| e.to_str()) != Some("txt") {
                 continue;
             }
-            test_sample_file(&path);
+            test_sample_file(&path, false);
+        }
+    }
+
+    /// Samples the SAT backend cannot finish in time.
+    const SAT_SLOW_SAMPLES: &[&str] = &[
+        "10x10m2-rose-watch.txt",
+        "11x11-poly-area.txt",
+        "14x14-shape-gemini-delta.txt",
+        "168-rose-match7.txt",
+        "8x10m22-watch.txt",
+        "8x8-area.txt",
+    ];
+
+    #[test]
+    fn test_samples_sat() {
+        let mut entries: Vec<_> = std::fs::read_dir("samples")
+            .expect("failed to read samples/ directory")
+            .map(|e| e.expect("failed to read directory entry").path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("txt"))
+            .filter(|p| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                !SAT_SLOW_SAMPLES.contains(&name)
+            })
+            .collect();
+        entries.sort();
+        for path in entries {
+            test_sample_file(&path, true);
         }
     }
 

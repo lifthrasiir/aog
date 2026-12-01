@@ -12,6 +12,7 @@ mod pair;
 mod pieces;
 mod progress;
 mod sat;
+mod sat_anchor;
 mod propagation;
 pub(crate) mod shapes;
 mod two_piece;
@@ -98,6 +99,8 @@ pub struct Solver {
     pub(crate) debug_off_path: bool,
     /// Set by a concurrent search that finished first: stop searching.
     pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The SAT backend alone, without racing (default: `AOG_SAT` set).
+    pub only_sat: bool,
 }
 
 impl Solver {
@@ -272,6 +275,7 @@ impl Solver {
             debug_current_prop: "init",
             debug_off_path: false,
             stop: None,
+            only_sat: Self::sat_only(),
             compass_bounds: Vec::new(),
         };
         s.compass_bounds = s
@@ -452,7 +456,7 @@ impl Solver {
             } else {
                 self.solve_normal();
             }
-        } else if Self::sat_only() {
+        } else if self.only_sat {
             self.solve_sat();
         } else {
             self.solve_racing_sat();
