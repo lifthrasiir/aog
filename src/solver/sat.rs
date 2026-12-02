@@ -341,22 +341,23 @@ impl Solver {
         for (k, &(v, a, b)) in sat.diagonals.clone().iter().enumerate() {
             let same = parts.of[a] == parts.of[b];
             if values[k] && !same {
-                // Not together unless a's part opens up.
-                let p = parts.of[a];
-                let mut clause = vec![-v];
-                for &c in &parts.cells[p] {
-                    for e in self.grid.cell_edges(c).into_iter().flatten() {
-                        let (x, y) = self.grid.edge_cells(e);
-                        let o = if x == c { y } else { x };
-                        if sat.var[e] != 0 && parts.of[o] != p {
-                            clause.push(sat.lit(e, false));
+                // Not together unless the part of a or of b opens up.
+                for p in [parts.of[a], parts.of[b]] {
+                    let mut clause = vec![-v];
+                    for &c in &parts.cells[p] {
+                        for e in self.grid.cell_edges(c).into_iter().flatten() {
+                            let (x, y) = self.grid.edge_cells(e);
+                            let o = if x == c { y } else { x };
+                            if sat.var[e] != 0 && parts.of[o] != p {
+                                clause.push(sat.lit(e, false));
+                            }
                         }
                     }
+                    clause.sort_unstable();
+                    clause.dedup();
+                    sat.solver.add_clause(clause);
+                    added += 1;
                 }
-                clause.sort_unstable();
-                clause.dedup();
-                sat.solver.add_clause(clause);
-                added += 1;
             } else if !values[k] && same {
                 // Together unless the path between them breaks.
                 let mut clause = vec![v];
