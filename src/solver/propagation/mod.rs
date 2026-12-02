@@ -6,11 +6,13 @@ mod delta_gemini;
 mod dual;
 mod loop_closure;
 mod palisade;
+mod placements;
 mod rose;
 mod shape;
 mod watchtower;
 
 use super::Solver;
+pub(crate) use placements::ClueTable;
 use crate::types::*;
 
 /// State and reusable buffers used exclusively within the propagation subsystem.
@@ -174,6 +176,11 @@ impl Solver {
                 "delta_gemini",
                 !self.puzzle.edge_clues.is_empty(),
                 self.propagate_delta_gemini_interaction()
+            );
+            run_prop!(
+                "clue_placements",
+                !self.clue_tables.is_empty(),
+                self.propagate_clue_placements()
             );
             run_prop!("area_bounds", true, self.propagate_area_bounds());
             run_prop!(

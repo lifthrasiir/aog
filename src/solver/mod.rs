@@ -82,6 +82,10 @@ pub struct Solver {
     pub(crate) comp_cells: Vec<Vec<CellId>>,
     // Recursion guard: prevents probing from running inside a probe's propagation
     pub(crate) in_probing: bool,
+    /// Placement tables of clues, see `propagation::placements`.
+    pub(crate) clue_tables: std::sync::Arc<Vec<propagation::ClueTable>>,
+    pub(crate) place_cnt_cut: Vec<u32>,
+    pub(crate) place_cnt_uncut: Vec<u32>,
     // Pre-computed clue presence flags (set once in new())
     pub(crate) has_compass_clue: bool,
     // Cell-pair constraint layer (None if no rose symbols)
@@ -269,6 +273,9 @@ impl Solver {
             rose_visited,
             comp_cells: Vec::new(),
             in_probing: false,
+            clue_tables: std::sync::Arc::new(Vec::new()),
+            place_cnt_cut: Vec::new(),
+            place_cnt_uncut: Vec::new(),
             has_compass_clue,
             pair_layer: None,
             pair_branch: pair::PairBranchState::new(),
@@ -452,6 +459,13 @@ impl Solver {
         // For precision puzzles without explicit shape bank, auto-populate
         // with all free polyominoes of the required size (much faster piece-based search)
         self.auto_populate_shape_bank();
+
+        if std::env::var_os("AOG_NO_PLACE").is_none() {
+            self.init_clue_placement_tables();
+            if !self.clue_tables.is_empty() && self.propagate().is_err() {
+                return 0;
+            }
+        }
 
         // AOG_NO_SAT: without the SAT backend; AOG_SAT: with it alone.
         if std::env::var_os("AOG_NO_SAT").is_some() {

@@ -94,21 +94,27 @@ impl Solver {
         }
 
         if !self.validate_structure(pieces, &cell_piece) {
+            tracing::debug!(check = "structure", "validate failed");
             return false;
         }
         if !self.validate_cell_clues(pieces, &cell_piece) {
+            tracing::debug!(check = "cell_clues", "validate failed");
             return false;
         }
         if !self.validate_rose_window(pieces) {
+            tracing::debug!(check = "rose", "validate failed");
             return false;
         }
         if !self.validate_edge_clues(pieces, &cell_piece) {
+            tracing::debug!(check = "edge_clues", "validate failed");
             return false;
         }
         if !self.validate_vertex_clues(&cell_piece) {
+            tracing::debug!(check = "vertex", "validate failed");
             return false;
         }
         if !self.validate_junctions(&cell_piece) {
+            tracing::debug!(check = "junctions", "validate failed");
             return false;
         }
 
