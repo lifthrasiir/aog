@@ -14,6 +14,10 @@ Possible global puzzle rules (can be combined):
 - non-boxy: All pieces must not be rectangular.
 - bricky: No boundary vertex may be in contact with exactly 4 split edges---i.e., no cross-shaped junctions are allowed.
 - loopy: No boundary vertex may be in contact with exactly 3 split edges---i.e., no T-shaped junctions are allowed.
+- submatch (upcoming): Within each piece, every section must have the same shape. A section is a maximal connected group of etched cells, or of unetched cells, inside the piece (see etched cells below). Unclear: whether only rotation is allowed or reflection too; whether sections connect through crossbridges.
+- sectioned N (upcoming): Every piece must consist of exactly N sections (etched and unetched sections counted together). Unclear: whether sections connect through crossbridges.
+
+Etched cells (upcoming): Some cells are etched in advance. This is a cell attribute, not a clue, so an etched cell may also hold one cell clue. It is written by surrounding the cell content with one or more `%` on both sides: `%%%%` (empty etched cell), `%12%` or `%%12%%` (etched cell with area clue 12). A `%` on one side only (`12%`, `%12`) is invalid. Etching is used by balance, submatch and sectioned. Unclear: whether etched cells count as clue cells for solitude (presumably not), and whether etching affects shape comparisons (presumably not).
 
 Possible cell clues (at most one per cell; no duplicates of the same type):
 - rose window (A~E): Up to 5 symbol types may appear on cells. If symbol X appears anywhere in the puzzle, then every piece in the solution must contain exactly one cell with symbol X. (Therefore there can be no piece without that symbol X.)
@@ -21,6 +25,10 @@ Possible cell clues (at most one per cell; no duplicates of the same type):
 - palisade: Indicates for each edge surrounding the cell whether it is split or not. Rotation is allowed, giving the following possibilities: none split (p0), one direction split (p1), two opposite directions split (p=), two adjacent directions split (p2), three directions split (p3), all four directions split (p4).
 - area number (1 2 3 ...): Indicates the area (cell count) of the piece containing this cell.
 - compass (c for empty; otherwise a sequence of direction-number pairs like N1E2W3S4): Relative to the clued cell, gives the number of cells within the same piece in each compass direction. North counts all piece cells with a lower row number, South counts all piece cells with a higher row number, East counts all piece cells with a higher column number, and West counts all piece cells with a lower column number. The clued cell itself is not counted. Each pair consists of an uppercase direction letter (N, E, W, S) followed by a non-negative integer. Directions may be omitted when no information is given. The order of pairs is irrelevant and no direction may appear more than once. An entirely empty compass (just c) can exist and still counts as a clue for the solitude rule.
+- balance (upcoming; `(`, `)`, `()`): Compares the numbers of etched and unetched cells in the piece containing this cell: `(` means more etched cells, `)` means fewer etched cells, `()` means exactly half etched (hence an even area).
+- anchor (upcoming; `^`, `>`, `v`, `<`): The piece containing this cell must touch the edge of the glass on the indicated side: some cell of the piece (not necessarily the clued cell, and not necessarily in line with it or on the piece's extreme row/column) must have a non-existent neighbor in that direction, where everything outside the grid counts as non-existent cells. For example, `^` is satisfied if any piece cell has a missing cell or the outer border directly north of it; a merely cut edge does not count. Unclear: whether at least one such contact suffices (assumed) or exactly one is required.
+- calipers (upcoming; `<!>`, `<->`, `<#>`): Describes the smallest axis-aligned bounding rectangle of the piece containing this cell: `<!>` taller than wide, `<->` wider than tall, `<#>` square.
+- replica (upcoming; `[A]`, `[B]`, `[C]`, `[D]`, possibly more letters): All pieces containing a replica clue with the same letter must have the same shape. Unclear: whether only rotation is allowed or reflection too (the description says rotation); whether different letters require different shapes; whether two same-letter clues may share a piece.
 
 Possible edge clues (at most one per edge; no duplicates of the same type):
 - delta (d): The pieces on either side must have different shapes after rotation and/or reflection.
@@ -30,6 +38,9 @@ Possible edge clues (at most one per edge; no duplicates of the same type):
 
 Possible vertex clues (at most one per vertex; no duplicates of the same type):
 - watchtower (! @ # $, corresponding to 1---4 dots): Specifies the number of distinct pieces meeting at that vertex. "Distinct" means that if a piece touches the same vertex twice (e.g., due to a hole), it is still counted only once.
+- crossbridge (upcoming; `/`, `\`, `X`): Joins two diagonally adjacent cells at this vertex into the same piece: `/` joins the upper-right and lower-left cells, `\` joins the upper-left and lower-right cells, and `X` has both (forming two separate, crossing pieces). Bridged cells may form chains of three or more cells. A piece is therefore a connected component over uncut edges plus crossbridges, and may not be orthogonally connected. Unclear: whether all four edges around a crossbridge vertex are always pre-cut (presumed); whether shape comparisons (shape bank, polyomino, delta/gemini, match, replica) see only the cell set or also the bridges; whether a crossbridge vertex counts as a cross-shaped junction for bricky.
+
+("Upcoming" clues and rules are subject to be introduced by the first DLC, Lunar Rights, and not yet fully understood as of 2026-12-02.)
 
 Due to the nature of the puzzle, combining multiple rules may produce special implications beyond what each rule states individually. For example, combining bricky and loopy (meaning a boundary vertex can touch at most 2 split edges) implies that every piece---except the largest one---must fit inside a hole of another piece. Identifying these rule interactions and determining exactly what constraints a given puzzle entails is the first step in solving it.
 
