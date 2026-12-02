@@ -13,6 +13,12 @@ const TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 struct KState {
     free: Vec<bool>,
     pieces: Vec<Vec<CellId>>,
+    /// Canonical shape of each placed piece.
+    shapes: Vec<Shape>,
+    /// Placed piece of each cell (usize::MAX: none yet).
+    owner: Vec<usize>,
+    /// Edge clue indices on each edge.
+    edge_clues: Vec<Vec<usize>>,
     lo: usize,
     hi: usize,
     max_pieces: usize,
@@ -37,6 +43,15 @@ impl Solver {
         let mut st = KState {
             free: (0..n).map(|c| self.grid.cell_exists[c]).collect(),
             pieces: Vec::new(),
+            shapes: Vec::new(),
+            owner: vec![usize::MAX; n],
+            edge_clues: {
+                let mut v = vec![Vec::new(); self.grid.num_edges()];
+                for (i, cl) in self.puzzle.edge_clues.iter().enumerate() {
+                    v[cl.edge].push(i);
+                }
+                v
+            },
             lo,
             hi,
             max_pieces,
@@ -91,7 +106,7 @@ impl Solver {
             &blocked,
             &mut |cur| {
                 st.visits += 1;
-                if st.visits % 1024 == 0
+                if st.visits.is_multiple_of(1024)
                     && self.solution_count == 0
                     && st.started.elapsed() > TIME_BUDGET
                 {
@@ -134,17 +149,83 @@ impl Solver {
 
     /// Place `piece`, recurse if the rest can still be split, then undo.
     fn try_piece(&mut self, adj: &[Vec<CellId>], st: &mut KState, piece: &[CellId]) {
+        if !self.piece_fits_edges(piece, &|c| piece.contains(&c)) {
+            return;
+        }
+        let shape = self.shape_of(piece);
+        if !self.piece_alone_ok(piece, &shape, &|c| piece.contains(&c))
+            || !self.piece_fits_placed(st, piece, &shape)
+        {
+            return;
+        }
         for &c in piece {
             st.free[c] = false;
         }
-        if self.piece_fits_edges(piece, &|c| piece.contains(&c)) && self.free_regions_fit(adj, st) {
+        if self.free_regions_fit(adj, st) {
+            let id = st.pieces.len();
+            for &c in piece {
+                st.owner[c] = id;
+            }
             st.pieces.push(piece.to_vec());
+            st.shapes.push(shape);
             self.place_next_piece(adj, st);
+            st.shapes.pop();
             st.pieces.pop();
+            for &c in piece {
+                st.owner[c] = usize::MAX;
+            }
         }
         for &c in piece {
             st.free[c] = true;
         }
+    }
+
+    /// Rules between `piece` and the pieces already placed: mismatch, and
+    /// across their common edges size separation, mingle shape and edge clues.
+    fn piece_fits_placed(&self, st: &KState, piece: &[CellId], shape: &Shape) -> bool {
+        let rules = &self.puzzle.rules;
+        if rules.mismatch && st.shapes.iter().any(|s| s == shape) {
+            return false;
+        }
+        let area = piece.len();
+        for &c in piece {
+            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                let (a, b) = self.grid.edge_cells(e);
+                let o = if a == c { b } else { a };
+                if !self.grid.cell_exists[o] {
+                    continue;
+                }
+                let q = st.owner[o];
+                if q == usize::MAX {
+                    continue;
+                }
+                let (qa, qs) = (st.pieces[q].len(), &st.shapes[q]);
+                if (rules.size_separation && qa == area) || (rules.mingle_shape && qs == shape) {
+                    return false;
+                }
+                for &i in &st.edge_clues[e] {
+                    let clue = &self.puzzle.edge_clues[i];
+                    // Areas on the clue's first and second side.
+                    let (x, y) = if a == c { (area, qa) } else { (qa, area) };
+                    let ok = match clue.kind {
+                        EdgeClueKind::Delta => qs != shape,
+                        EdgeClueKind::Gemini => qs == shape,
+                        EdgeClueKind::Inequality { smaller_first } => {
+                            if smaller_first {
+                                x < y
+                            } else {
+                                y < x
+                            }
+                        }
+                        EdgeClueKind::Diff { value } => x.abs_diff(y) == value,
+                    };
+                    if !ok {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Every connected region of free cells must split into pieces within the
