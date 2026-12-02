@@ -35,6 +35,8 @@ pub(super) struct Sat {
     pub(super) anchors: Vec<CellId>,
     /// `member[k][c]`: cell c lies in the piece of anchor k (0: never).
     pub(super) member: Vec<Vec<i32>>,
+    /// Watchtower diagonals: (variable "same piece", cell, cell).
+    pub(super) diagonals: Vec<(i32, CellId, CellId)>,
 }
 
 impl Sat {
@@ -80,6 +82,10 @@ impl Solver {
         let mut rounds = 0usize;
         let mut found: Vec<(Vec<Piece>, Vec<usize>)> = Vec::new();
         let mut finished = true;
+        // Rounds ended by each kind of lazy clause: Cut inside a piece,
+        // single piece, several pieces, whole model, anchor membership,
+        // watchtower diagonal.
+        let mut by_kind = [0usize; 6];
         loop {
             rounds += 1;
             if self.halted() {
@@ -98,13 +104,28 @@ impl Solver {
                 .map(|e| sat.var[e] != 0 && sat.solver.value(sat.var[e]) == Some(true))
                 .collect();
             let parts = self.sat_parts(&cut);
-            let mut added = self.sat_consistency(&mut sat, &cut, &parts);
+            let mut added = self.sat_anchor_consistency(&mut sat, &parts);
+            let mut kind = 4;
+            if added == 0 {
+                added = self.sat_consistency(&mut sat, &cut, &parts);
+                kind = 0;
+            }
+            if added == 0 {
+                added = self.sat_diagonal_consistency(&mut sat, &cut, &parts);
+                kind = 5;
+            }
             if added == 0 {
                 added = self.sat_piece_rules(&mut sat, &cut, &parts);
+                kind = 1;
             }
             if added == 0 {
                 added = self.sat_group_rules(&mut sat, &cut, &parts);
+                kind = 2;
             }
+            if added == 0 {
+                kind = 3;
+            }
+            by_kind[kind] += 1;
             if added == 0 {
                 let pieces = self.sat_pieces(&parts);
                 let mut cell_to_piece = parts.of.clone();
@@ -129,7 +150,12 @@ impl Solver {
                 sat.solver.add_clause(clause);
             }
             if rounds % 1000 == 0 {
-                tracing::debug!(rounds, secs = started.elapsed().as_secs_f64(), "sat rounds");
+                tracing::debug!(
+                    rounds,
+                    secs = started.elapsed().as_secs_f64(),
+                    ?by_kind,
+                    "sat rounds"
+                );
             }
         }
         tracing::info!(
@@ -170,6 +196,7 @@ impl Solver {
             top,
             anchors: Vec::new(),
             member: Vec::new(),
+            diagonals: Vec::new(),
         };
         // Decided edges.
         for &e in &sat.real.clone() {
@@ -181,7 +208,9 @@ impl Solver {
         }
         self.sat_vertex_clauses(&mut sat);
         self.sat_palisade_clauses(&mut sat);
-        self.sat_anchor_clauses(&mut sat);
+        if !self.sat_plain {
+            self.sat_anchor_clauses(&mut sat);
+        }
         sat
     }
 
@@ -242,28 +271,101 @@ impl Solver {
                 });
             }
         }
-        // Watchtowers whose value their cells decide alone.
+        // Watchtowers: the pieces at a vertex follow from its edges and
+        // whether diagonal cells share a piece, a variable of its own kept
+        // in step with the model lazily (`sat_diagonal_consistency`).
         for clue in &self.puzzle.vertex_clues {
             let (vi, vj) = self.grid.vertex_pos(clue.vertex);
-            let cells: Vec<CellId> = self
-                .grid
-                .vertex_cells(vi, vj)
-                .into_iter()
-                .flatten()
-                .filter(|&c| self.grid.cell_exists[c])
-                .collect();
-            let all_cut = clue.value == cells.len();
-            if clue.value != 1 && !all_cut {
-                continue;
+            let corner = self.grid.vertex_cells(vi, vj);
+            let cell = |i: usize| corner[i].filter(|&c| self.grid.cell_exists[c]);
+            // Pairs among nw, ne, sw, se: four sides, then two diagonals.
+            let mut lits: Vec<(usize, usize, i32)> = Vec::new();
+            for (i, j) in [(0, 1), (2, 3), (0, 2), (1, 3), (0, 3), (1, 2)] {
+                let (Some(a), Some(b)) = (cell(i), cell(j)) else {
+                    continue;
+                };
+                // Literal "same piece".
+                let lit = match self.grid.edge_between(a, b) {
+                    Some(e) => sat.lit(e, false),
+                    None => {
+                        let v = sat.new_var();
+                        sat.diagonals.push((v, a, b));
+                        v
+                    }
+                };
+                lits.push((i, j, lit));
             }
-            for (x, &a) in cells.iter().enumerate() {
-                for &b in &cells[x + 1..] {
-                    if let Some(e) = self.grid.edge_between(a, b) {
-                        sat.solver.add_clause([sat.lit(e, all_cut)]);
+            let present: Vec<usize> = (0..4).filter(|&i| cell(i).is_some()).collect();
+            for assign in 0u32..(1 << lits.len()) {
+                let mut uf = [0usize, 1, 2, 3];
+                fn find(uf: &mut [usize; 4], x: usize) -> usize {
+                    let mut x = x;
+                    while uf[x] != x {
+                        x = uf[x];
+                    }
+                    x
+                }
+                for (k, &(i, j, _)) in lits.iter().enumerate() {
+                    if assign >> k & 1 != 0 {
+                        let (ri, rj) = (find(&mut uf, i), find(&mut uf, j));
+                        uf[ri] = rj;
                     }
                 }
+                let consistent = lits.iter().enumerate().all(|(k, &(i, j, _))| {
+                    assign >> k & 1 != 0 || find(&mut uf, i) != find(&mut uf, j)
+                });
+                let mut roots: Vec<usize> = present.iter().map(|&i| find(&mut uf, i)).collect();
+                roots.sort_unstable();
+                roots.dedup();
+                if consistent && roots.len() == clue.value {
+                    continue;
+                }
+                let clause: Vec<i32> = lits
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &(_, _, l))| if assign >> k & 1 != 0 { -l } else { l })
+                    .collect();
+                sat.solver.add_clause(clause);
             }
         }
+    }
+
+    /// Diagonal "same piece" variables against the model's pieces.
+    fn sat_diagonal_consistency(&self, sat: &mut Sat, cut: &[bool], parts: &Parts) -> usize {
+        let values: Vec<bool> = sat
+            .diagonals
+            .iter()
+            .map(|&(v, _, _)| sat.solver.value(v) == Some(true))
+            .collect();
+        let mut added = 0;
+        for (k, &(v, a, b)) in sat.diagonals.clone().iter().enumerate() {
+            let same = parts.of[a] == parts.of[b];
+            if values[k] && !same {
+                // Not together unless a's part opens up.
+                let p = parts.of[a];
+                let mut clause = vec![-v];
+                for &c in &parts.cells[p] {
+                    for e in self.grid.cell_edges(c).into_iter().flatten() {
+                        let (x, y) = self.grid.edge_cells(e);
+                        let o = if x == c { y } else { x };
+                        if sat.var[e] != 0 && parts.of[o] != p {
+                            clause.push(sat.lit(e, false));
+                        }
+                    }
+                }
+                clause.sort_unstable();
+                clause.dedup();
+                sat.solver.add_clause(clause);
+                added += 1;
+            } else if !values[k] && same {
+                // Together unless the path between them breaks.
+                let mut clause = vec![v];
+                clause.extend(self.sat_path(cut, a, b).iter().map(|&e| sat.lit(e, true)));
+                sat.solver.add_clause(clause);
+                added += 1;
+            }
+        }
+        added
     }
 
     fn sat_palisade_clauses(&self, sat: &mut Sat) {
@@ -356,7 +458,7 @@ impl Solver {
 
     /// A Cut edge inside a piece: it is Uncut, or the path around it breaks.
     fn sat_consistency(&self, sat: &mut Sat, cut: &[bool], parts: &Parts) -> usize {
-        let mut added = self.sat_anchor_consistency(sat, parts);
+        let mut added = 0;
         for &e in &sat.real {
             let (a, b) = self.grid.edge_cells(e);
             if cut[e] && parts.of[a] == parts.of[b] {

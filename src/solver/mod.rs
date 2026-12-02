@@ -101,6 +101,9 @@ pub struct Solver {
     pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The SAT backend alone, without racing (default: `AOG_SAT` set).
     pub only_sat: bool,
+    /// SAT backend without anchor membership (`sat_anchor`): sometimes far
+    /// faster, sometimes far slower. Default: `AOG_SAT=plain`.
+    pub(crate) sat_plain: bool,
 }
 
 impl Solver {
@@ -276,6 +279,7 @@ impl Solver {
             debug_off_path: false,
             stop: None,
             only_sat: Self::sat_only(),
+            sat_plain: std::env::var("AOG_SAT").is_ok_and(|v| v == "plain"),
             compass_bounds: Vec::new(),
         };
         s.compass_bounds = s
@@ -474,24 +478,39 @@ impl Solver {
         self.solution_count
     }
 
-    /// Run the SAT backend in a thread next to the other methods; whichever
-    /// finishes first stops the other, and its solutions are kept.
+    /// Run both SAT encodings in threads next to the other methods; whichever
+    /// finishes first stops the others, and its solutions are kept.
     fn solve_racing_sat(&mut self) {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
+        const NONE: usize = usize::MAX;
         let stop_main = Arc::new(AtomicBool::new(false));
         let stop_sat = Arc::new(AtomicBool::new(false));
-        let mut twin = self.clone();
-        twin.stop = Some(stop_sat.clone());
-        let signal_main = stop_main.clone();
-        let handle = std::thread::spawn(move || {
-            let finished = twin.solve_sat();
-            if finished {
-                signal_main.store(true, Ordering::Relaxed);
-            }
-            (finished, twin)
-        });
-        self.stop = Some(stop_main.clone());
+        // Index of the first SAT encoding to finish.
+        let winner = Arc::new(AtomicUsize::new(NONE));
+        let handles: Vec<_> = [false, true]
+            .into_iter()
+            .enumerate()
+            .map(|(i, plain)| {
+                let mut twin = self.clone();
+                twin.sat_plain = plain;
+                twin.stop = Some(stop_sat.clone());
+                let (stop_main, stop_sat, winner) =
+                    (stop_main.clone(), stop_sat.clone(), winner.clone());
+                std::thread::spawn(move || {
+                    if twin.solve_sat()
+                        && winner
+                            .compare_exchange(NONE, i, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                    {
+                        stop_main.store(true, Ordering::Relaxed);
+                        stop_sat.store(true, Ordering::Relaxed);
+                    }
+                    twin
+                })
+            })
+            .collect();
+        self.stop = Some(stop_main);
         if self.puzzle.rules.match_all {
             self.solve_match();
         } else {
@@ -499,10 +518,16 @@ impl Solver {
         }
         self.stop = None;
         stop_sat.store(true, Ordering::Relaxed);
-        let (sat_finished, twin) = handle.join().expect("SAT thread panicked");
-        if sat_finished && stop_main.load(Ordering::Relaxed) {
+        let twins: Vec<Solver> = handles
+            .into_iter()
+            .map(|h| h.join().expect("SAT thread panicked"))
+            .collect();
+        let won = winner.load(Ordering::Acquire);
+        if won != NONE {
+            let twin = twins.into_iter().nth(won).unwrap();
             tracing::info!(
                 solutions = twin.solution_count,
+                plain = twin.sat_plain,
                 "SAT backend finished first"
             );
             self.solution_count = twin.solution_count;
