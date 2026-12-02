@@ -71,7 +71,10 @@ impl Solver {
                     inside[c] = false;
                 }
                 // A placement already contradicting a decided edge never revives.
-                if decided.iter().all(|&(e, cut)| self.placement_edge_ok(e, cut)) {
+                if decided
+                    .iter()
+                    .all(|&(e, cut)| self.placement_edge_ok(e, cut))
+                {
                     placements.push(decided);
                 }
             }

@@ -44,6 +44,31 @@ impl EdgeSelectionCache {
 }
 
 impl Solver {
+    /// A propagation failed after the trail reached `from`: bump every edge
+    /// decided since, so that search returns to the conflict area.
+    pub(crate) fn bump_conflict(&mut self, from: usize) {
+        if self.activity_weight == 0.0 {
+            return;
+        }
+        let inc = self.activity_inc;
+        for i in from..self.changed.len() {
+            let e = self.changed[i].0;
+            let a = self.activity[e] + inc;
+            self.activity[e] = a;
+            if a > self.activity_max {
+                self.activity_max = a;
+            }
+        }
+        self.activity_inc /= 0.95;
+        if self.activity_max > 1e100 {
+            for a in &mut self.activity {
+                *a *= 1e-100;
+            }
+            self.activity_inc *= 1e-100;
+            self.activity_max *= 1e-100;
+        }
+    }
+
     fn select_edge(&mut self) -> Option<EdgeId> {
         let num_edges = self.grid.num_edges();
         if self.curr_comp_id.is_empty() {
@@ -314,12 +339,18 @@ impl Solver {
                 }
             }
 
+            // An immediate contradiction on one side: take it at once.
+            if score >= 200 {
+                best_e = Some(e);
+                break;
+            }
+            if self.activity_max > 0.0 {
+                score += (self.activity_weight * self.activity[e] / self.activity_max) as i32;
+            }
+
             if score > best_score {
                 best_score = score;
                 best_e = Some(e);
-                if score >= 200 {
-                    break;
-                }
             }
         }
 
@@ -456,6 +487,7 @@ impl Solver {
                     self.backtrack_edges();
                 }
                 Err(_) => {
+                    self.bump_conflict(snap.edges);
                     let (c1, c2) = self.grid.edge_cells(e);
                     // If we're on the solution path, this branch failure is wrong
                     if !self.in_probing && !self.debug_known_solution.is_empty() {

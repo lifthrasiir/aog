@@ -82,6 +82,15 @@ pub struct Solver {
     pub(crate) comp_cells: Vec<Vec<CellId>>,
     // Recursion guard: prevents probing from running inside a probe's propagation
     pub(crate) in_probing: bool,
+    /// Conflict activity per edge (VSIDS-style): bumped for every edge
+    /// decided in a propagation that failed, decayed geometrically.
+    pub(crate) activity: Vec<f64>,
+    pub(crate) activity_inc: f64,
+    pub(crate) activity_max: f64,
+    /// Weight of the activity term in `select_edge` (`AOG_WDEG`, 0: off).
+    /// Static scores stay below a few hundred, so activity mostly decides
+    /// and the static score breaks ties.
+    pub(crate) activity_weight: f64,
     /// Placement tables of clues, see `propagation::placements`.
     pub(crate) clue_tables: std::sync::Arc<Vec<propagation::ClueTable>>,
     pub(crate) place_cnt_cut: Vec<u32>,
@@ -273,6 +282,13 @@ impl Solver {
             rose_visited,
             comp_cells: Vec::new(),
             in_probing: false,
+            activity: vec![0.0; n],
+            activity_inc: 1.0,
+            activity_max: 0.0,
+            activity_weight: std::env::var("AOG_WDEG")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1000.0),
             clue_tables: std::sync::Arc::new(Vec::new()),
             place_cnt_cut: Vec::new(),
             place_cnt_uncut: Vec::new(),

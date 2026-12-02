@@ -189,19 +189,23 @@ impl Solver {
         for p in pieces {
             if let Some(min) = rules.minimum {
                 if p.area < min {
+                    tracing::debug!(check = "min_area", "validate failed");
                     return false;
                 }
             }
             if let Some(max) = rules.maximum {
                 if p.area > max {
+                    tracing::debug!(check = "max_area", "validate failed");
                     return false;
                 }
             }
             let rect = is_rectangular(p, &self.grid);
             if rules.boxy && !rect {
+                tracing::debug!(check = "boxy", "validate failed");
                 return false;
             }
             if rules.non_boxy && rect {
+                tracing::debug!(check = "non_boxy", "validate failed");
                 return false;
             }
         }
@@ -212,12 +216,14 @@ impl Solver {
                 .skip(1)
                 .all(|p| p.canonical == pieces[0].canonical)
         {
+            tracing::debug!(check = "match", "validate failed");
             return false;
         }
         if rules.mismatch {
             for i in 0..pieces.len() {
                 for j in (i + 1)..pieces.len() {
                     if pieces[i].canonical == pieces[j].canonical {
+                        tracing::debug!(check = "mismatch", "validate failed");
                         return false;
                     }
                 }
@@ -235,6 +241,7 @@ impl Solver {
                 let p1 = cell_piece[c1];
                 let p2 = cell_piece[c2];
                 if p1 != p2 && pieces[p1].area == pieces[p2].area {
+                    tracing::debug!(check = "size_separation", "validate failed");
                     return false;
                 }
             }
@@ -246,6 +253,7 @@ impl Solver {
                     .iter()
                     .any(|bs| canonical(&p.canonical) == canonical(bs));
                 if !found {
+                    tracing::debug!(check = "shape_bank", "validate failed");
                     return false;
                 }
             }
@@ -262,6 +270,7 @@ impl Solver {
                 let p1 = cell_piece[c1];
                 let p2 = cell_piece[c2];
                 if p1 != p2 && pieces[p1].canonical == pieces[p2].canonical {
+                    tracing::debug!(check = "mingle_shape", "validate failed");
                     return false;
                 }
             }
@@ -275,6 +284,7 @@ impl Solver {
                     .filter(|cl| self.grid.cell_exists[cl.cell()] && p.cells.contains(&cl.cell()))
                     .count();
                 if cnt != 1 {
+                    tracing::debug!(check = "solitude", "validate failed");
                     return false;
                 }
             }
@@ -295,12 +305,14 @@ impl Solver {
             match clue {
                 CellClue::Area { value, .. } => {
                     if piece.area != *value {
+                        tracing::debug!(check = "area_clue", "validate failed");
                         return false;
                     }
                 }
                 CellClue::Rose { .. } => {}
                 CellClue::Polyomino { shape, .. } => {
                     if canonical(&piece.canonical) != canonical(shape) {
+                        tracing::debug!(check = "polyomino_clue", "validate failed");
                         return false;
                     }
                 }
