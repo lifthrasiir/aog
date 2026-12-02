@@ -21,6 +21,22 @@ const MAX_LABELS: usize = 64;
 /// search take over (which is faster on loosely constrained puzzles).
 const TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// `TIME_BUDGET`, or `AOG_LAB_BUDGET` seconds.
+fn labeling_budget() -> std::time::Duration {
+    static BUDGET: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        std::env::var("AOG_LAB_BUDGET")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map_or(TIME_BUDGET, std::time::Duration::from_secs_f64)
+    })
+}
+
+/// Cells counted (as a list) and how many of them a piece holds.
+type DirCounts = Vec<(Vec<CellId>, usize)>;
+/// Cells counted (as a mask) and how many of them a piece holds at least.
+type MaskCounts = Vec<(Vec<bool>, usize)>;
+
 struct Labeling {
     labels: usize,
     anchor: Vec<CellId>,
@@ -37,9 +53,141 @@ struct Labeling {
     /// (cell, area)
     areas: Vec<(CellId, usize)>,
     /// (cell, [(direction cells, count)])
-    compasses: Vec<(CellId, Vec<(Vec<CellId>, usize)>)>,
+    compasses: Vec<(CellId, DirCounts)>,
     /// Cells of each non-anchor rose symbol; each label takes exactly one.
     rose_groups: Vec<Vec<CellId>>,
+    /// Lower bounds a piece meets once it holds the cell: (cell, [(cells
+    /// counted, at least)]), from area and compass clues.
+    count_clues: Vec<(CellId, MaskCounts)>,
+    /// Every existing cell, for the area lower bound.
+    all_mask: Vec<bool>,
+}
+
+/// Depth-first search state for `Labeling::articulation`.
+struct Dfs<'a> {
+    lab: &'a Labeling,
+    dom: &'a [u64],
+    bit: u64,
+    needs: &'a [(&'a [bool], usize)],
+    time: usize,
+    disc: Vec<usize>,
+    low: Vec<usize>,
+    /// Per cell: counts of each need within its DFS subtree.
+    sub: Vec<Vec<usize>>,
+    /// Per cell: its DFS subtree holds a cell decided to the label.
+    sub_def: Vec<bool>,
+    /// Cells to force to the label.
+    forced: Vec<CellId>,
+    /// Counts of each need over all reachable cells.
+    total: Vec<usize>,
+}
+
+impl Dfs<'_> {
+    fn visit(&mut self, c: CellId, root: bool) {
+        self.time += 1;
+        self.disc[c] = self.time;
+        self.low[c] = self.time;
+        let k = self.needs.len();
+        let mut own = vec![0usize; k];
+        for (i, (mask, _)) in self.needs.iter().enumerate() {
+            own[i] = mask[c] as usize;
+        }
+        let mut def = self.dom[c] == self.bit;
+        // Needs counted in the subtrees only x reaches.
+        let mut cut_off = vec![0usize; k];
+        let mut cut_def = false;
+        for idx in 0..self.lab.adj[c].len() {
+            let o = self.lab.adj[c][idx];
+            if self.dom[o] & self.bit == 0 {
+                continue;
+            }
+            if self.disc[o] == 0 {
+                self.visit(o, false);
+                self.low[c] = self.low[c].min(self.low[o]);
+                for (x, y) in own.iter_mut().zip(&self.sub[o]) {
+                    *x += y;
+                }
+                def |= self.sub_def[o];
+                if !root && self.low[o] >= self.disc[c] {
+                    for (x, y) in cut_off.iter_mut().zip(&self.sub[o]) {
+                        *x += y;
+                    }
+                    cut_def |= self.sub_def[o];
+                }
+            } else {
+                self.low[c] = self.low[c].min(self.disc[o]);
+            }
+        }
+        if !root && self.dom[c] != self.bit {
+            // Without c the label keeps total - cut_off - c of each need.
+            let short = self.needs.iter().enumerate().any(|(i, (mask, at_least))| {
+                self.total[i] - cut_off[i] - (mask[c] as usize) < *at_least
+            });
+            if cut_def || short {
+                self.forced.push(c);
+            }
+        }
+        self.sub[c] = own;
+        self.sub_def[c] = def;
+    }
+}
+
+impl Labeling {
+    /// Cells every completion of label `l` must pass through: removing one
+    /// cuts off a cell decided to `l`, or leaves too few cells for one of
+    /// the label's lower bounds. Returns whether domains changed.
+    fn articulation(&self, dom: &mut [u64], l: usize) -> bool {
+        let n = dom.len();
+        let bit = 1u64 << l;
+        let mut needs: Vec<(&[bool], usize)> = Vec::new();
+        if self.min_area > 1 {
+            needs.push((&self.all_mask, self.min_area));
+        }
+        for (c, list) in &self.count_clues {
+            if dom[*c] == bit {
+                for (mask, v) in list {
+                    needs.push((mask, *v));
+                }
+            }
+        }
+        let needs = &needs[..];
+        let a = self.anchor[l];
+        // Totals over the cells reachable from the anchor.
+        let mut total = vec![0usize; needs.len()];
+        let mut seen = vec![false; n];
+        let mut stack = vec![a];
+        seen[a] = true;
+        while let Some(c) = stack.pop() {
+            for (i, (mask, _)) in needs.iter().enumerate() {
+                total[i] += mask[c] as usize;
+            }
+            for &o in &self.adj[c] {
+                if !seen[o] && dom[o] & bit != 0 {
+                    seen[o] = true;
+                    stack.push(o);
+                }
+            }
+        }
+        let mut dfs = Dfs {
+            lab: self,
+            dom,
+            bit,
+            needs,
+            time: 0,
+            disc: vec![0; n],
+            low: vec![0; n],
+            sub: vec![Vec::new(); n],
+            sub_def: vec![false; n],
+            forced: Vec::new(),
+            total,
+        };
+        dfs.visit(a, true);
+        let forced = dfs.forced;
+        for &c in &forced {
+            dom[c] = bit;
+        }
+        !forced.is_empty()
+    }
 }
 
 fn single(d: u64) -> Option<usize> {
@@ -47,8 +195,9 @@ fn single(d: u64) -> Option<usize> {
 }
 
 impl Labeling {
-    /// Propagate to a fixpoint; false on contradiction.
-    fn propagate(&self, dom: &mut [u64]) -> bool {
+    /// Propagate to a fixpoint; on contradiction, the label whose
+    /// constraint failed (usize::MAX when no single label is to blame).
+    fn propagate(&self, dom: &mut [u64]) -> Result<(), usize> {
         let mut stack = Vec::new();
         let mut seen = vec![false; dom.len()];
         loop {
@@ -77,7 +226,7 @@ impl Labeling {
                 seen.iter_mut().for_each(|s| *s = false);
                 let a = self.anchor[l];
                 if dom[a] & bit == 0 {
-                    return false;
+                    return Err(l);
                 }
                 seen[a] = true;
                 stack.push(a);
@@ -97,19 +246,29 @@ impl Labeling {
                 }
             }
             if self.cells.iter().any(|&c| dom[c] == 0) {
-                return false;
+                return Err(usize::MAX);
+            }
+            if !changed {
+                for l in 0..self.labels {
+                    if self.articulation(dom, l) {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    continue;
+                }
             }
             // Area bounds per label.
             for l in 0..self.labels {
                 match self.bound_count(dom, l, &self.cells, self.min_area, self.max_area) {
-                    None => return false,
+                    None => return Err(l),
                     Some(ch) => changed |= ch,
                 }
             }
             for &(c, v) in &self.areas {
                 if let Some(l) = single(dom[c]) {
                     match self.bound_count(dom, l, &self.cells, v, v) {
-                        None => return false,
+                        None => return Err(l),
                         Some(ch) => changed |= ch,
                     }
                 }
@@ -118,7 +277,7 @@ impl Labeling {
                 if let Some(l) = single(dom[*c]) {
                     for (cells, v) in dirs {
                         match self.bound_count(dom, l, cells, *v, *v) {
-                            None => return false,
+                            None => return Err(l),
                             Some(ch) => changed |= ch,
                         }
                     }
@@ -136,14 +295,14 @@ impl Labeling {
                             last = c;
                             if dom[c] == bit {
                                 if fixed.is_some() {
-                                    return false;
+                                    return Err(l);
                                 }
                                 fixed = Some(c);
                             }
                         }
                     }
                     if cand == 0 {
-                        return false;
+                        return Err(l);
                     }
                     if let Some(f) = fixed {
                         for &c in group {
@@ -159,7 +318,7 @@ impl Labeling {
                 }
             }
             if !changed {
-                return true;
+                return Ok(());
             }
         }
     }
@@ -231,7 +390,8 @@ impl Solver {
         lab.cells.sort_unstable();
         tracing::info!(labels = lab.labels, "labeling search");
         let started = std::time::Instant::now();
-        let finished = self.labeling_search(&lab, dom, started);
+        let mut weight = vec![1.0; lab.labels];
+        let finished = self.labeling_search(&lab, &mut weight, dom, started);
         if !finished {
             tracing::info!("labeling search: out of budget, falling back");
         }
@@ -334,7 +494,28 @@ impl Solver {
             }
         }
 
+        let all_mask: Vec<bool> = (0..n).map(|c| self.grid.cell_exists[c]).collect();
+        let mut count_clues: Vec<(CellId, MaskCounts)> = Vec::new();
+        for &(c, v) in &areas {
+            count_clues.push((c, vec![(all_mask.clone(), v)]));
+        }
+        for (c, dirs) in &compasses {
+            let list = dirs
+                .iter()
+                .filter(|(_, v)| *v > 0)
+                .map(|(dir_cells, v)| {
+                    let mut mask = vec![false; n];
+                    for &d in dir_cells {
+                        mask[d] = true;
+                    }
+                    (mask, *v)
+                })
+                .collect();
+            count_clues.push((*c, list));
+        }
         Some(Labeling {
+            count_clues,
+            all_mask,
             labels: anchor.len(),
             anchor,
             adj,
@@ -351,35 +532,51 @@ impl Solver {
 
     /// Returns false when abandoned for the time budget (only possible
     /// before any solution was found, so nothing has been recorded).
+    /// `weight[l]` counts the failures blamed on label l (dom/wdeg).
     fn labeling_search(
         &mut self,
         lab: &Labeling,
+        weight: &mut [f64],
         mut dom: Vec<u64>,
         started: std::time::Instant,
     ) -> bool {
         if self.halted() {
             return true;
         }
-        if self.solution_count == 0 && started.elapsed() > TIME_BUDGET {
+        if self.solution_count == 0 && started.elapsed() > labeling_budget() {
             return false;
         }
         self.node_count += 1;
         self.report_progress();
-        if !lab.propagate(&mut dom) {
+        if let Err(l) = lab.propagate(&mut dom) {
+            if l != usize::MAX {
+                weight[l] += 1.0;
+            }
             return true;
         }
-        // Branch on the undecided cell with the fewest labels, preferring
-        // cells next to decided ones.
-        let mut best: Option<(u32, bool, CellId)> = None;
+        // Branch on the undecided cell with the fewest labels per weight of
+        // its labels (dom/wdeg), preferring cells next to decided ones.
+        let mut best: Option<(f64, bool, CellId)> = None;
         for &c in &lab.cells {
-            let k = dom[c].count_ones();
+            let d = dom[c];
+            let k = d.count_ones();
             if k <= 1 {
                 continue;
             }
+            let mut w = 0.0;
+            let mut rest = d;
+            while rest != 0 {
+                w += weight[rest.trailing_zeros() as usize];
+                rest &= rest - 1;
+            }
+            let score = k as f64 / w;
             let touches = lab.adj[c].iter().any(|&o| single(dom[o]).is_some());
-            let key = (k, !touches, c);
-            if best.is_none_or(|b| key < b) {
-                best = Some(key);
+            let better = match best {
+                None => true,
+                Some((bs, bt, _)) => score < bs || (score == bs && touches && !bt),
+            };
+            if better {
+                best = Some((score, touches, c));
             }
         }
         let Some((_, _, c)) = best else {
@@ -392,7 +589,7 @@ impl Solver {
             rest &= rest - 1;
             let mut next = dom.clone();
             next[c] = 1 << l;
-            if !self.labeling_search(lab, next, started) {
+            if !self.labeling_search(lab, weight, next, started) {
                 return false;
             }
             if self.halted() {
