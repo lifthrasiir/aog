@@ -41,7 +41,7 @@ struct CellToken {
 }
 
 fn is_vertex_char(c: char) -> bool {
-    matches!(c, '+' | '!' | '@' | '#' | '$')
+    matches!(c, '+' | '!' | '@' | '#' | '$' | 'X' | '/' | '\\')
 }
 
 impl Parser {
@@ -142,6 +142,10 @@ impl Parser {
                 self.puzzle.rules.bricky = true;
             } else if line == "loopy" {
                 self.puzzle.rules.loopy = true;
+            } else if line == "submatch" {
+                self.puzzle.rules.submatch = true;
+            } else if let Some(rest) = line.strip_prefix("sectioned ") {
+                self.puzzle.rules.sectioned = rest.trim().parse().ok();
             } else if line == "shape bank" || line.starts_with("shape bank ") {
                 self.parse_shape_bank(&mut i);
             }
@@ -271,7 +275,7 @@ impl Parser {
                     } else {
                         ""
                     };
-                    self.parse_cell_content(content, cid);
+                    self.parse_cell_content(content, cid)?;
                 }
 
                 if c + 1 < cols {
@@ -304,13 +308,30 @@ impl Parser {
             let r = edge_row_idx as isize - 1;
 
             // Find + and vertex-symbol positions, map to grid line indices.
-            // Watchtower symbols ! @ # $ at internal vertices create vertex clues.
+            // Watchtower symbols ! @ # $ at internal vertices create vertex clues,
+            // crossbridges X / \ crossbridges.
             let mut plus_indices: Vec<usize> = Vec::new();
             for (col, ch) in line.char_indices() {
-                if matches!(ch, '+' | '!' | '@' | '#' | '$') {
+                if is_vertex_char(ch) {
                     if let Ok(idx) = grid_line_cols.binary_search(&col) {
                         plus_indices.push(idx);
-                        if ch != '+' {
+                        if matches!(ch, 'X' | '/' | '\\') {
+                            if edge_row_idx == 0 || edge_row_idx >= rows || idx == 0 || idx >= cols
+                            {
+                                return Err(ParseError(format!(
+                                    "crossbridge {ch} on the outer border"
+                                )));
+                            }
+                            let kind = match ch {
+                                'X' => BridgeKind::Both,
+                                '/' => BridgeKind::Slash,
+                                _ => BridgeKind::Backslash,
+                            };
+                            self.puzzle.crossbridges.push(Crossbridge {
+                                vertex: self.grid.vertex(edge_row_idx, idx),
+                                kind,
+                            });
+                        } else if ch != '+' {
                             let val: usize = match ch {
                                 '!' => 1,
                                 '@' => 2,
@@ -439,7 +460,98 @@ impl Parser {
     }
 
     /// Parse cell content string and register any clues.
-    fn parse_cell_content(&mut self, content: &str, cid: CellId) {
+    fn parse_cell_content(&mut self, content: &str, cid: CellId) -> Result<(), ParseError> {
+        // Etched cells: content surrounded by one or more `%` on both sides.
+        let mut content = content;
+        if content.starts_with('%') || content.ends_with('%') {
+            let inner = content.trim_start_matches('%');
+            let lead = content.len() - inner.len();
+            let inner_both = inner.trim_end_matches('%');
+            let trail = inner.len() - inner_both.len();
+            let ok = if inner.is_empty() {
+                lead >= 2
+            } else {
+                lead >= 1 && trail >= 1
+            };
+            if !ok {
+                return Err(ParseError(format!("unbalanced etching `{content}`")));
+            }
+            if self.puzzle.etched.is_empty() {
+                self.puzzle.etched = vec![false; self.grid.num_cells()];
+            }
+            self.puzzle.etched[cid] = true;
+            content = inner_both;
+            if content.is_empty() {
+                return Ok(());
+            }
+        }
+        let push = |p: &mut Self, clue: CellClue| p.puzzle.cell_clues.push(clue);
+        match content {
+            "(" => {
+                push(
+                    self,
+                    CellClue::Balance {
+                        cell: cid,
+                        kind: BalanceKind::MoreEtched,
+                    },
+                );
+                return Ok(());
+            }
+            ")" => {
+                push(
+                    self,
+                    CellClue::Balance {
+                        cell: cid,
+                        kind: BalanceKind::FewerEtched,
+                    },
+                );
+                return Ok(());
+            }
+            "()" => {
+                push(
+                    self,
+                    CellClue::Balance {
+                        cell: cid,
+                        kind: BalanceKind::Half,
+                    },
+                );
+                return Ok(());
+            }
+            "^" | ">" | "v" | "<" => {
+                let dir = match content {
+                    "^" => Direction::North,
+                    ">" => Direction::East,
+                    "v" => Direction::South,
+                    _ => Direction::West,
+                };
+                push(self, CellClue::Anchor { cell: cid, dir });
+                return Ok(());
+            }
+            "<!>" | "<->" | "<#>" => {
+                let kind = match content {
+                    "<!>" => CalipersKind::Tall,
+                    "<->" => CalipersKind::Wide,
+                    _ => CalipersKind::Square,
+                };
+                push(self, CellClue::Calipers { cell: cid, kind });
+                return Ok(());
+            }
+            _ => {}
+        }
+        if let Some(letter) = content
+            .strip_prefix('[')
+            .and_then(|r| r.strip_suffix(']'))
+            .filter(|l| l.len() == 1 && l.as_bytes()[0].is_ascii_uppercase())
+        {
+            push(
+                self,
+                CellClue::Replica {
+                    cell: cid,
+                    letter: letter.as_bytes()[0] - b'A',
+                },
+            );
+            return Ok(());
+        }
         if content.is_empty() {
             self.grid.cell_exists[cid] = false;
         } else if content == "_" {
@@ -454,12 +566,10 @@ impl Parser {
                 cell: cid,
                 symbol: (content.as_bytes()[0] - b'A'),
             });
-        } else if content.starts_with('p') {
-            if let Some(kind) = Self::parse_palistr(content) {
-                self.puzzle
-                    .cell_clues
-                    .push(CellClue::Palisade { cell: cid, kind });
-            }
+        } else if let Some(kind) = Self::parse_palistr(content) {
+            self.puzzle
+                .cell_clues
+                .push(CellClue::Palisade { cell: cid, kind });
         } else if content == "c" {
             self.puzzle.cell_clues.push(CellClue::Compass {
                 cell: cid,
@@ -492,7 +602,10 @@ impl Parser {
             self.puzzle
                 .cell_clues
                 .push(CellClue::Polyomino { cell: cid, shape });
+        } else {
+            return Err(ParseError(format!("unknown cell content `{content}`")));
         }
+        Ok(())
     }
 
     fn is_compact_compass(s: &str) -> bool {
@@ -1286,5 +1399,111 @@ cell a1 poly
             panic!("expected Polyomino");
         };
         assert_eq!(shape.cells.len(), 5); // TT pentomino
+    }
+
+    #[test]
+    fn etched_cells_and_their_clues() {
+        let p =
+            parse_str("+----+----+----+-----+\n|%_% .%%%%.%12%.%%()%|\n+----+----+----+-----+\n")
+                .unwrap();
+        assert_eq!(p.puzzle.etched, vec![true; 4]);
+        assert!(p.grid.cell_exists.iter().all(|&e| e));
+        assert!(matches!(
+            p.puzzle.cell_clues[0],
+            CellClue::Area { cell: 2, value: 12 }
+        ));
+        assert!(matches!(
+            p.puzzle.cell_clues[1],
+            CellClue::Balance {
+                cell: 3,
+                kind: BalanceKind::Half
+            }
+        ));
+        for bad in ["%12", "12%", "%"] {
+            let g = format!("+-----+\n|{bad:^5}|\n+-----+\n");
+            assert!(parse_str(&g).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lunar_lights_cell_clues() {
+        let p = parse_str(
+            "+---+---+---+---+---+---+---+\n\
+             | ^ . v . < . > .<!>.<->.[C]|\n\
+             +---+---+---+---+---+---+---+\n",
+        )
+        .unwrap();
+        let c = &p.puzzle.cell_clues;
+        assert!(matches!(
+            c[0],
+            CellClue::Anchor {
+                dir: Direction::North,
+                ..
+            }
+        ));
+        assert!(matches!(
+            c[1],
+            CellClue::Anchor {
+                dir: Direction::South,
+                ..
+            }
+        ));
+        assert!(matches!(
+            c[2],
+            CellClue::Anchor {
+                dir: Direction::West,
+                ..
+            }
+        ));
+        assert!(matches!(
+            c[3],
+            CellClue::Anchor {
+                dir: Direction::East,
+                ..
+            }
+        ));
+        assert!(matches!(
+            c[4],
+            CellClue::Calipers {
+                kind: CalipersKind::Tall,
+                ..
+            }
+        ));
+        assert!(matches!(
+            c[5],
+            CellClue::Calipers {
+                kind: CalipersKind::Wide,
+                ..
+            }
+        ));
+        assert!(matches!(c[6], CellClue::Replica { letter: 2, .. }));
+        assert!(p.puzzle.edge_clues.is_empty());
+        assert!(parse_str("+---+\n| Q |\n+---+\n").is_err());
+    }
+
+    #[test]
+    fn crossbridges_and_section_rules() {
+        let p = parse_str(
+            "submatch\nsectioned 3\n\
+             +---+---+---+\n\
+             | _ | _ | _ |\n\
+             +---/---\\---+\n\
+             | _ | _ | _ |\n\
+             +---+---+---+\n",
+        )
+        .unwrap();
+        assert!(p.puzzle.rules.submatch);
+        assert_eq!(p.puzzle.rules.sectioned, Some(3));
+        let b = &p.puzzle.crossbridges;
+        assert_eq!(b.len(), 2);
+        assert_eq!(
+            (b[0].vertex, b[0].kind),
+            (p.grid.vertex(1, 1), BridgeKind::Slash)
+        );
+        assert_eq!(
+            (b[1].vertex, b[1].kind),
+            (p.grid.vertex(1, 2), BridgeKind::Backslash)
+        );
+        assert!(parse_str("+---X---+\n| _ | _ |\n+---+---+\n").is_err());
     }
 }

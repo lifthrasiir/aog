@@ -82,6 +82,18 @@ pub fn canonical(s: &Shape) -> Shape {
     best
 }
 
+/// Like `canonical`, but only up to rotation (mirror images differ).
+pub fn canonical_rotation_only(s: &Shape) -> Shape {
+    let mut best = s.clone();
+    for rot in Rotation::all() {
+        let cand = make_shape(&rotate(&s.cells, rot, false));
+        if cand < best {
+            best = cand;
+        }
+    }
+    best
+}
+
 pub fn parse_shape(lines: &[&str]) -> Shape {
     let mut cells = vec![];
     for (r, line) in lines.iter().enumerate() {

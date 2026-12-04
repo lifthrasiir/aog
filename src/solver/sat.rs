@@ -40,6 +40,8 @@ pub(super) struct Sat {
     /// Bipartite size-separation 2-coloring (`hi_size[c]` = cell belongs to an
     /// `eff_max_area`-piece when `size_separation && eff_max_area == eff_min_area + 1`).
     pub(super) bipartite_hi: Vec<i32>,
+    /// Membership of LL clue pieces, see `sat_ll`.
+    pub(super) ll_members: Vec<super::sat_ll::Membership>,
 }
 
 impl Sat {
@@ -107,7 +109,8 @@ impl Solver {
                 .map(|e| sat.var[e] != 0 && sat.solver.value(sat.var[e]) == Some(true))
                 .collect();
             let parts = self.sat_parts(&cut);
-            let mut added = self.sat_anchor_consistency(&mut sat, &parts);
+            let mut added = self.sat_anchor_consistency(&mut sat, &parts)
+                + self.sat_ll_consistency(&mut sat, &cut);
             let mut kind = 4;
             if added == 0 {
                 added = self.sat_consistency(&mut sat, &cut, &parts);
@@ -201,6 +204,7 @@ impl Solver {
             member: Vec::new(),
             diagonals: Vec::new(),
             bipartite_hi: Vec::new(),
+            ll_members: Vec::new(),
         };
         // Decided edges.
         for &e in &sat.real.clone() {
@@ -216,7 +220,9 @@ impl Solver {
         self.sat_small_piece_clauses(&mut sat);
         self.sat_palisade_clauses(&mut sat);
         self.sat_clue_table_clauses(&mut sat);
-        if !self.sat_plain {
+        self.sat_ll_clauses(&mut sat);
+        // Anchor membership reasons over edges only.
+        if !self.sat_plain && self.bridges.is_empty() {
             self.sat_anchor_clauses(&mut sat);
         }
         sat
@@ -233,7 +239,7 @@ impl Solver {
         // No isolated 1-cell pieces when min_area >= 2.
         if min_a >= 2 {
             for c in 0..n {
-                if !self.grid.cell_exists[c] {
+                if !self.grid.cell_exists[c] || !self.bridge_adj[c].is_empty() {
                     continue;
                 }
                 let clause: Vec<i32> = self
@@ -249,6 +255,9 @@ impl Solver {
         }
         // Helper: forbid a small connected cell set from being a sealed piece.
         let forbid_sealed = |sat: &mut Sat, group: &[CellId]| {
+            if group.iter().any(|&c| !self.bridge_adj[c].is_empty()) {
+                return;
+            }
             let mut clause = Vec::new();
             for &c in group {
                 for e in self.grid.cell_edges(c).into_iter().flatten() {
@@ -505,6 +514,10 @@ impl Solver {
             sat.solver.add_clause([-cut, -ha, -hb]);
             sat.solver.add_clause([cut, -ha, hb]);
             sat.solver.add_clause([cut, ha, -hb]);
+        }
+        for &(a, b) in &self.bridges {
+            sat.solver.add_clause([-hi_var[a], hi_var[b]]);
+            sat.solver.add_clause([hi_var[a], -hi_var[b]]);
         }
         let total = hi_lits.len();
         let valid: Vec<usize> = (0..=total)
@@ -826,6 +839,12 @@ impl Solver {
                         list.push(o);
                     }
                 }
+                for &o in &self.bridge_adj[c] {
+                    if of[o] == usize::MAX {
+                        of[o] = p;
+                        list.push(o);
+                    }
+                }
             }
             cells.push(list);
         }
@@ -833,7 +852,9 @@ impl Solver {
     }
 
     /// Uncut edges of a path from `from` to `to` inside their piece.
-    fn sat_path(&self, cut: &[bool], from: CellId, to: CellId) -> Vec<EdgeId> {
+    /// Crossbridges are free steps.
+    pub(super) fn sat_path(&self, cut: &[bool], from: CellId, to: CellId) -> Vec<EdgeId> {
+        const BRIDGE: EdgeId = EdgeId::MAX;
         let n = self.grid.num_cells();
         let mut prev: Vec<Option<(CellId, EdgeId)>> = vec![None; n];
         let mut seen = vec![false; n];
@@ -842,6 +863,13 @@ impl Solver {
         while let Some(c) = queue.pop_front() {
             if c == to {
                 break;
+            }
+            for &o in &self.bridge_adj[c] {
+                if !seen[o] {
+                    seen[o] = true;
+                    prev[o] = Some((c, BRIDGE));
+                    queue.push_back(o);
+                }
             }
             for e in self.grid.cell_edges(c).into_iter().flatten() {
                 let (a, b) = self.grid.edge_cells(e);
@@ -856,7 +884,9 @@ impl Solver {
         let mut path = Vec::new();
         let mut at = to;
         while let Some((p, e)) = prev[at] {
-            path.push(e);
+            if e != BRIDGE {
+                path.push(e);
+            }
             at = p;
         }
         path
@@ -878,7 +908,7 @@ impl Solver {
     }
 
     /// Boundary edges of piece `cells` (each must be Uncut for the piece to grow).
-    fn sat_boundary_uncut(&self, sat: &Sat, cells: &[CellId], of: &[usize]) -> Vec<i32> {
+    pub(super) fn sat_boundary_uncut(&self, sat: &Sat, cells: &[CellId], of: &[usize]) -> Vec<i32> {
         let p = of[cells[0]];
         let mut lits = Vec::new();
         for &c in cells {
@@ -908,6 +938,12 @@ impl Solver {
         let mut stack = vec![cells[0]];
         seen[cells[0]] = true;
         while let Some(c) = stack.pop() {
+            for &o in &self.bridge_adj[c] {
+                if !seen[o] {
+                    seen[o] = true;
+                    stack.push(o);
+                }
+            }
             for e in self.grid.cell_edges(c).into_iter().flatten() {
                 if sat.var[e] == 0 {
                     continue;
@@ -1036,6 +1072,11 @@ impl Solver {
                     }
                 }
                 sat.solver.add_clause(clause);
+                added += 1;
+            } else if self.sat_anchor_missed(cells) {
+                // Anchors only gain contacts as a piece grows.
+                sat.solver
+                    .add_clause(self.sat_boundary_uncut(sat, cells, &parts.of));
                 added += 1;
             } else if !self.sat_piece_shape_ok(cells) {
                 let clause = if size == self.eff_min_area || area.is_some() {
@@ -1187,6 +1228,9 @@ impl Solver {
                 }
             }
         }
+        for (a, b) in self.replica_violations(&pieces, &parts.of) {
+            bad.push(vec![parts.of[a], parts.of[b]]);
+        }
         if rules.match_all {
             for (p, piece) in pieces.iter().enumerate().skip(1) {
                 if piece.canonical != pieces[0].canonical {
@@ -1234,6 +1278,16 @@ impl Solver {
         while let Some(c) = queue.pop_front() {
             if count >= k {
                 break;
+            }
+            for &o in &self.bridge_adj[c] {
+                if count >= k {
+                    return lits;
+                }
+                if !seen[o] {
+                    seen[o] = true;
+                    count += 1;
+                    queue.push_front(o);
+                }
             }
             for want_uncut in [true, false] {
                 for e in self.grid.cell_edges(c).into_iter().flatten() {
@@ -1318,7 +1372,17 @@ impl Solver {
                 }
             }
         }
-        true
+        self.piece_ll_ok(cells)
+    }
+
+    /// Some anchor clue in the piece `cells` lacks its contact.
+    fn sat_anchor_missed(&self, cells: &[CellId]) -> bool {
+        cells.iter().any(|&c| {
+            self.cell_clues_indexed[c].iter().any(|&i| {
+                let clue = &self.puzzle.cell_clues[i];
+                matches!(clue, CellClue::Anchor { .. }) && !self.ll_clue_holds(clue, cells)
+            })
+        })
     }
 
     fn sat_pieces(&self, parts: &Parts) -> Vec<Piece> {

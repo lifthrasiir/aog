@@ -5,6 +5,7 @@ mod grouped;
 mod hybrid;
 mod k_pieces;
 mod labeling;
+pub(crate) mod ll;
 mod match_anchor;
 mod match_coupled;
 mod match_solver;
@@ -13,6 +14,7 @@ mod pieces;
 mod progress;
 mod sat;
 mod sat_anchor;
+mod sat_ll;
 mod propagation;
 pub(crate) mod shapes;
 mod two_piece;
@@ -117,6 +119,14 @@ pub struct Solver {
     /// SAT backend without anchor membership (`sat_anchor`): sometimes far
     /// faster, sometimes far slower. Default: `AOG_SAT=plain`.
     pub(crate) sat_plain: bool,
+    /// The puzzle uses LL clues or rules (`Puzzle::uses_ll`): only the
+    /// SAT backend understands them.
+    pub(crate) ll: bool,
+    /// Some piece is constrained by `piece_ll_ok`.
+    pub(crate) has_ll_piece_rules: bool,
+    /// Cell pairs joined by crossbridges, and the same per cell.
+    pub(crate) bridges: Vec<(CellId, CellId)>,
+    pub(crate) bridge_adj: Vec<Vec<CellId>>,
 }
 
 impl Solver {
@@ -241,7 +251,26 @@ impl Solver {
             Vec::new()
         };
 
+        let ll = puzzle.uses_ll();
+        let has_ll_piece_rules = puzzle.rules.submatch
+            || puzzle.rules.sectioned.is_some()
+            || puzzle.cell_clues.iter().any(|c| {
+                matches!(
+                    c,
+                    CellClue::Balance { .. } | CellClue::Anchor { .. } | CellClue::Calipers { .. }
+                )
+            });
+        let bridges = ll::bridge_pairs(&grid, &puzzle.crossbridges);
+        let mut bridge_adj = vec![Vec::new(); nc];
+        for &(a, b) in &bridges {
+            bridge_adj[a].push(b);
+            bridge_adj[b].push(a);
+        }
         let mut s = Self {
+            ll,
+            has_ll_piece_rules,
+            bridges,
+            bridge_adj,
             puzzle,
             grid,
             edges: vec![EdgeState::Unknown; n],
@@ -421,6 +450,24 @@ impl Solver {
         self.propagate_palisade();
 
         self.apply_watchtower_value_one_optimization();
+
+        // Propagation and the native searches know nothing of crossbridges
+        // (pieces connect through edges only there): leave it all to SAT.
+        if !self.bridges.is_empty() {
+            tracing::info!(
+                bridges = self.bridges.len(),
+                "crossbridges: SAT backend only"
+            );
+            self.solve_sat();
+            progress::Progress::clear_line();
+            if self.solution_count >= 1 {
+                self.report_solution(1, &self.first_edges, &self.first_pieces);
+            }
+            if self.solution_count >= 2 {
+                self.report_solution(2, &self.best_edges, &self.best_pieces);
+            }
+            return self.solution_count;
+        }
 
         // Initialize pair layer for rose puzzles
         if self.rose_bits_all != 0 {

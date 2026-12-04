@@ -1,7 +1,10 @@
 use crate::grid::Grid;
 use crate::parser::Parser;
 use crate::polyomino;
-use crate::types::{CellClue, CellId, EdgeClueKind, EdgeId, EdgeState, PalisadeKind, Piece, VertexId};
+use crate::types::{
+    BalanceKind, BridgeKind, CalipersKind, CellClue, CellId, Direction, EdgeClueKind, EdgeId,
+    EdgeState, PalisadeKind, Piece, VertexId,
+};
 use std::collections::{HashMap, HashSet};
 
 pub fn format_solution(grid: &Grid, edges: &[EdgeState], pieces: &[Piece]) -> String {
@@ -195,6 +198,26 @@ fn format_cell_clue(cl: &CellClue) -> String {
                 parts.join("")
             }
         }
+        CellClue::Balance { kind, .. } => match kind {
+            BalanceKind::MoreEtched => "(",
+            BalanceKind::FewerEtched => ")",
+            BalanceKind::Half => "()",
+        }
+        .to_string(),
+        CellClue::Anchor { dir, .. } => match dir {
+            Direction::North => "^",
+            Direction::East => ">",
+            Direction::South => "v",
+            Direction::West => "<",
+        }
+        .to_string(),
+        CellClue::Calipers { kind, .. } => match kind {
+            CalipersKind::Tall => "<!>",
+            CalipersKind::Wide => "<->",
+            CalipersKind::Square => "<#>",
+        }
+        .to_string(),
+        CellClue::Replica { letter, .. } => format!("[{}]", (b'A' + letter) as char),
     }
 }
 
@@ -373,6 +396,12 @@ pub fn format_parse_output(parser: &Parser) -> String {
     if r.loopy {
         rules.push("loopy".into());
     }
+    if r.submatch {
+        rules.push("submatch".into());
+    }
+    if let Some(n) = r.sectioned {
+        rules.push(format!("sectioned {}", n));
+    }
     if let Some(v) = r.minimum {
         if let Some(u) = r.maximum {
             if v == u {
@@ -419,10 +448,17 @@ pub fn format_parse_output(parser: &Parser) -> String {
         }
         let (r, _) = grid.cell_pos(cid);
         let pos = cell_pos_str(grid, cid);
-        let value = match cell_clues.get(&cid) {
+        let mut value = match cell_clues.get(&cid) {
             Some(cl) => json_escape(&format_cell_clue(cl)),
             None => "_".to_string(),
         };
+        if puzzle.is_etched(cid) {
+            value = if value == "_" {
+                "%_%".to_string()
+            } else {
+                format!("%{}%", value)
+            };
+        }
         cells.push((r, format!("\"{}\": \"{}\"", pos, value)));
     }
 
@@ -462,21 +498,33 @@ pub fn format_parse_output(parser: &Parser) -> String {
     }
 
     // Vertices: (row of top-left cell, "key": "value")
+    let bridges: HashMap<VertexId, BridgeKind> = puzzle
+        .crossbridges
+        .iter()
+        .map(|b| (b.vertex, b.kind))
+        .collect();
     let mut vertices: Vec<(usize, String)> = Vec::new();
     for i in 1..grid.rows {
         for j in 1..grid.cols {
             let tl = grid.cell_id(i - 1, j - 1);
             let br = grid.cell_id(i, j);
+            let vid = grid.vertex(i, j);
+            let key = format!("{}+{}", cell_pos_str(grid, tl), cell_pos_str(grid, br));
+            if let Some(&kind) = bridges.get(&vid) {
+                let sym = match kind {
+                    BridgeKind::Slash => "/",
+                    BridgeKind::Backslash => "\\\\",
+                    BridgeKind::Both => "X",
+                };
+                vertices.push((i - 1, format!("\"{}\": \"{}\"", key, sym)));
+                continue;
+            }
             if !grid.cell_exists[tl] || !grid.cell_exists[br] {
                 continue;
             }
-
-            let vid = grid.vertex(i, j);
             let Some(&vc) = vertex_clues.get(&vid) else {
                 continue;
             };
-
-            let key = format!("{}+{}", cell_pos_str(grid, tl), cell_pos_str(grid, br));
             vertices.push((i - 1, format!("\"{}\": \"{}\"", key, format_vertex_clue(vc.value))));
         }
     }

@@ -1,0 +1,521 @@
+//! Membership encoding of LL (first DLC) clues for the SAT backend.
+//!
+//! Each balance or anchor clue gets a variable per cell, "this cell lies in
+//! the piece of the clue cell", kept equal across Uncut edges and
+//! crossbridges. The membership then holds the clue's piece and possibly
+//! other whole pieces; those are excluded lazily (`sat_ll_consistency`).
+//! On top of it, balance compares two cardinalities and an anchor asks for
+//! one member touching the glass. Unlike `sat_anchor`, this works with
+//! crossbridges.
+
+use super::sat::Sat;
+use super::Solver;
+use crate::types::*;
+
+pub(super) struct Membership {
+    pub(super) anchor: CellId,
+    /// Variable per cell (0: never a member).
+    pub(super) var: Vec<i32>,
+}
+
+impl Solver {
+    /// Cells a piece of at most `eff_max_area` cells around `a` may reach.
+    fn sat_ll_reach(&self, a: CellId) -> Vec<usize> {
+        let n = self.grid.num_cells();
+        let mut dist = vec![usize::MAX; n];
+        let mut queue = std::collections::VecDeque::from([a]);
+        dist[a] = 0;
+        let hi = self.eff_max_area.min(self.total_cells.max(1));
+        while let Some(c) = queue.pop_front() {
+            if dist[c] + 1 >= hi {
+                continue;
+            }
+            let mut next: Vec<CellId> = self.bridge_adj[c].clone();
+            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                if self.edges[e] == EdgeState::Cut {
+                    continue;
+                }
+                let (x, y) = self.grid.edge_cells(e);
+                let o = if x == c { y } else { x };
+                if self.grid.cell_exists[o] {
+                    next.push(o);
+                }
+            }
+            for o in next {
+                if dist[o] == usize::MAX {
+                    dist[o] = dist[c] + 1;
+                    queue.push_back(o);
+                }
+            }
+        }
+        dist
+    }
+
+    fn sat_ll_membership(&self, sat: &mut Sat, a: CellId) -> Membership {
+        let n = self.grid.num_cells();
+        let dist = self.sat_ll_reach(a);
+        let mut var = vec![0i32; n];
+        for c in 0..n {
+            if dist[c] != usize::MAX {
+                var[c] = sat.new_var();
+            }
+        }
+        sat.solver.add_clause([var[a]]);
+        for &e in &sat.real.clone() {
+            let (x, y) = self.grid.edge_cells(e);
+            let cut = sat.lit(e, true);
+            match (var[x], var[y]) {
+                (0, 0) => {}
+                (mx, 0) => sat.solver.add_clause([cut, -mx]),
+                (0, my) => sat.solver.add_clause([cut, -my]),
+                (mx, my) => {
+                    sat.solver.add_clause([cut, -mx, my]);
+                    sat.solver.add_clause([cut, mx, -my]);
+                    // Cells of one piece are never split.
+                    sat.solver.add_clause([-cut, -mx, -my]);
+                }
+            }
+        }
+        for &(x, y) in &self.bridges {
+            match (var[x], var[y]) {
+                (0, 0) => {}
+                (mx, 0) => sat.solver.add_clause([-mx]),
+                (0, my) => sat.solver.add_clause([-my]),
+                (mx, my) => {
+                    sat.solver.add_clause([-mx, my]);
+                    sat.solver.add_clause([mx, -my]);
+                }
+            }
+        }
+        // Support: a member other than `a` is joined to a neighbour (which
+        // is then a member too), so no single cell is an island.
+        for c in 0..n {
+            if var[c] == 0 || c == a || !self.bridge_adj[c].is_empty() {
+                continue;
+            }
+            let mut clause = vec![-var[c]];
+            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                let (x, y) = self.grid.edge_cells(e);
+                let o = if x == c { y } else { x };
+                if sat.var[e] != 0 && var[o] != 0 {
+                    clause.push(sat.lit(e, false));
+                }
+            }
+            sat.solver.add_clause(clause);
+        }
+        Membership { anchor: a, var }
+    }
+
+    /// Membership of the clue cell `cell`, which no other clue cell shares
+    /// under solitude.
+    fn sat_ll_member(&self, sat: &mut Sat, cell: CellId) -> Membership {
+        let m = self.sat_ll_membership(sat, cell);
+        if self.puzzle.rules.solitude {
+            for (c, &v) in m.var.iter().enumerate() {
+                if v != 0 && c != cell && self.has_any_clue[c] {
+                    sat.solver.add_clause([-v]);
+                }
+            }
+        }
+        m
+    }
+
+    /// Cell at the position of `c` shifted by `d`, if it exists.
+    fn sat_ll_shift(&self, c: CellId, d: (i32, i32)) -> Option<CellId> {
+        let (r, col) = self.grid.cell_pos(c);
+        let (r, col) = (r as i32 + d.0, col as i32 + d.1);
+        if r < 0 || col < 0 || r >= self.grid.rows as i32 || col >= self.grid.cols as i32 {
+            return None;
+        }
+        let o = self.grid.cell_id(r as usize, col as usize);
+        self.grid.cell_exists[o].then_some(o)
+    }
+
+    /// Offsets `d` such that the piece of `b` may be the piece of `a`
+    /// shifted by `d`: `b - d` is then in the piece of `a`.
+    fn sat_ll_offsets(&self, ma: &Membership, b: CellId) -> Vec<(i32, i32)> {
+        let (br, bc) = self.grid.cell_pos(b);
+        (0..ma.var.len())
+            .filter(|&x| ma.var[x] != 0)
+            .map(|x| {
+                let (xr, xc) = self.grid.cell_pos(x);
+                (br as i32 - xr as i32, bc as i32 - xc as i32)
+            })
+            .collect()
+    }
+
+    /// Replica clues on memberships. A tag of each letter is compared with
+    /// the others: a tag of the same letter shares its piece or has the piece
+    /// shifted by one of the offsets; a tag of another letter has a piece
+    /// that differs from every shift. Comparing with one tag per letter is
+    /// enough, as the pieces of a letter are shifts of each other.
+    fn sat_ll_replicas(&self, sat: &mut Sat) {
+        let mut letters: std::collections::BTreeMap<u8, Vec<usize>> = Default::default();
+        for clue in &self.puzzle.cell_clues {
+            if let CellClue::Replica { cell, letter } = *clue {
+                if self.grid.cell_exists[cell] {
+                    let m = self.sat_ll_member(sat, cell);
+                    letters
+                        .entry(letter)
+                        .or_default()
+                        .push(sat.ll_members.len());
+                    sat.ll_members.push(m);
+                }
+            }
+        }
+        let reps: Vec<usize> = letters.values().map(|ids| ids[0]).collect();
+        for ids in letters.values() {
+            let r = ids[0];
+            for &t in &ids[1..] {
+                let (mr, mt) = (&sat.ll_members[r], &sat.ll_members[t]);
+                let (rv, tv, anchor) = (mr.var.clone(), mt.var.clone(), mt.anchor);
+                let offsets = self.sat_ll_offsets(mr, anchor);
+                let mut some = vec![rv[anchor]];
+                for d in offsets {
+                    let o = sat.new_var();
+                    some.push(o);
+                    // o: the piece of t is that of r shifted by d.
+                    for x in 0..rv.len() {
+                        if rv[x] != 0 {
+                            match self.sat_ll_shift(x, d).map(|y| tv[y]) {
+                                Some(ty) if ty != 0 => sat.solver.add_clause([-o, -rv[x], ty]),
+                                _ => sat.solver.add_clause([-o, -rv[x]]),
+                            }
+                        }
+                        if tv[x] != 0 {
+                            match self.sat_ll_shift(x, (-d.0, -d.1)).map(|y| rv[y]) {
+                                Some(ry) if ry != 0 => sat.solver.add_clause([-o, -tv[x], ry]),
+                                _ => sat.solver.add_clause([-o, -tv[x]]),
+                            }
+                        }
+                    }
+                }
+                some.retain(|&v| v != 0);
+                sat.solver.add_clause(some);
+            }
+        }
+        for (i, &a) in reps.iter().enumerate() {
+            for &b in &reps[i + 1..] {
+                let (ma, mb) = (&sat.ll_members[a], &sat.ll_members[b]);
+                let (av, bv, anchor) = (ma.var.clone(), mb.var.clone(), mb.anchor);
+                if av[anchor] != 0 {
+                    sat.solver.add_clause([-av[anchor]]);
+                }
+                for d in self.sat_ll_offsets(ma, anchor) {
+                    // Some cell x is in exactly one of piece(a) and piece(b) - d.
+                    let mut differ = Vec::new();
+                    for x in 0..av.len() {
+                        let y = self.sat_ll_shift(x, d).map_or(0, |y| bv[y]);
+                        match (av[x], y) {
+                            (0, 0) => {}
+                            (u, 0) | (0, u) => differ.push(u),
+                            (u, v) => {
+                                let z = sat.new_var();
+                                sat.solver.add_clause([-z, u, v]);
+                                sat.solver.add_clause([-z, -u, -v]);
+                                differ.push(z);
+                            }
+                        }
+                        // Cells of piece(b) shifted off the grid.
+                        if bv[x] != 0 && self.sat_ll_shift(x, (-d.0, -d.1)).is_none() {
+                            differ.push(bv[x]);
+                        }
+                    }
+                    sat.solver.add_clause(differ);
+                }
+            }
+        }
+    }
+
+    /// Unary count of `lits` (output i: at least i + 1 are true).
+    fn sat_ll_count(sat: &mut Sat, lits: &[i32]) -> Vec<i32> {
+        if lits.is_empty() {
+            Vec::new()
+        } else {
+            sat.totalizer(lits, lits.len())
+        }
+    }
+
+    pub(super) fn sat_ll_clauses(&self, sat: &mut Sat) {
+        for clue in &self.puzzle.cell_clues {
+            let (cell, kind, dir): (CellId, Option<BalanceKind>, Option<Direction>) = match clue {
+                CellClue::Balance { cell, kind } => (*cell, Some(*kind), None),
+                _ => continue,
+            };
+            if !self.grid.cell_exists[cell] {
+                continue;
+            }
+            let m = self.sat_ll_member(sat, cell);
+            if let Some(dir) = dir {
+                let clause: Vec<i32> = (0..m.var.len())
+                    .filter(|&c| m.var[c] != 0 && self.touches_glass(c, dir))
+                    .map(|c| m.var[c])
+                    .collect();
+                sat.solver.add_clause(clause);
+            }
+            if let Some(kind) = kind {
+                let (mut etched, mut plain) = (Vec::new(), Vec::new());
+                for (c, &v) in m.var.iter().enumerate() {
+                    if v != 0 {
+                        if self.puzzle.is_etched(c) {
+                            etched.push(v);
+                        } else {
+                            plain.push(v);
+                        }
+                    }
+                }
+                let e = Self::sat_ll_count(sat, &etched);
+                let u = Self::sat_ll_count(sat, &plain);
+                // more(x, y): x > y.
+                let more = |sat: &mut Sat, x: &[i32], y: &[i32]| {
+                    match x.first() {
+                        Some(&v) => sat.solver.add_clause([v]),
+                        None => sat.solver.add_clause([]),
+                    }
+                    for (j, &yj) in y.iter().enumerate() {
+                        match x.get(j + 1) {
+                            Some(&xv) => sat.solver.add_clause([-yj, xv]),
+                            None => sat.solver.add_clause([-yj]),
+                        }
+                    }
+                };
+                match kind {
+                    BalanceKind::MoreEtched => more(sat, &e, &u),
+                    BalanceKind::FewerEtched => more(sat, &u, &e),
+                    BalanceKind::Half => {
+                        for j in 0..e.len().max(u.len()) {
+                            match (e.get(j), u.get(j)) {
+                                (Some(&x), Some(&y)) => {
+                                    sat.solver.add_clause([-x, y]);
+                                    sat.solver.add_clause([x, -y]);
+                                }
+                                (Some(&x), None) | (None, Some(&x)) => sat.solver.add_clause([-x]),
+                                (None, None) => {}
+                            }
+                        }
+                    }
+                }
+            }
+            sat.ll_members.push(m);
+        }
+        self.sat_ll_replicas(sat);
+        // Clues in one piece have one membership.
+        let k = sat.ll_members.len();
+        for i in 0..k {
+            for j in 0..k {
+                let (mi, mj) = (&sat.ll_members[i], &sat.ll_members[j]);
+                let link = mi.var[mj.anchor];
+                if i == j || link == 0 {
+                    continue;
+                }
+                let pairs: Vec<(i32, i32)> =
+                    mi.var.iter().zip(&mj.var).map(|(&x, &y)| (x, y)).collect();
+                for (x, y) in pairs {
+                    match (x, y) {
+                        (0, 0) => {}
+                        (x, 0) => sat.solver.add_clause([-link, -x]),
+                        (0, y) => sat.solver.add_clause([-link, -y]),
+                        (x, y) => {
+                            sat.solver.add_clause([-link, -x, y]);
+                            sat.solver.add_clause([-link, x, -y]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Members outside the clue's piece. For an island C of members
+    /// (connected through Uncut edges and crossbridges) apart from the clue
+    /// cell, some cell of C stays a member only if C reaches out: a
+    /// neighbour that is no member now becomes one, or the Cut edge to a
+    /// neighbour that is a member now becomes Uncut.
+    pub(super) fn sat_ll_consistency(&self, sat: &mut Sat, cut: &[bool]) -> usize {
+        let n = self.grid.num_cells();
+        let mut clauses = Vec::new();
+        for m in &sat.ll_members {
+            let is_member = |c: CellId| m.var[c] != 0 && sat.solver.value(m.var[c]) == Some(true);
+            let mut comp = vec![usize::MAX; n];
+            let mut comps: Vec<Vec<CellId>> = Vec::new();
+            for s in 0..n {
+                if comp[s] != usize::MAX || !is_member(s) {
+                    continue;
+                }
+                let id = comps.len();
+                comp[s] = id;
+                let mut list = vec![s];
+                let mut k = 0;
+                while k < list.len() {
+                    let c = list[k];
+                    k += 1;
+                    let mut next: Vec<CellId> = self.bridge_adj[c].clone();
+                    for e in self.grid.cell_edges(c).into_iter().flatten() {
+                        if sat.var[e] != 0 && !cut[e] {
+                            let (x, y) = self.grid.edge_cells(e);
+                            next.push(if x == c { y } else { x });
+                        }
+                    }
+                    for o in next {
+                        if comp[o] == usize::MAX && is_member(o) {
+                            comp[o] = id;
+                            list.push(o);
+                        }
+                    }
+                }
+                comps.push(list);
+            }
+            let home = comp[m.anchor];
+            for (id, cells) in comps.iter().enumerate() {
+                if id == home {
+                    continue;
+                }
+                let mut clause = vec![-m.var[cells[0]]];
+                if let Some(sep) = self.sat_ll_separator(m, &comp, id, home, &is_member) {
+                    clause.extend(sep.iter().map(|&c| m.var[c]));
+                } else {
+                    for &c in cells {
+                        for e in self.grid.cell_edges(c).into_iter().flatten() {
+                            if sat.var[e] == 0 {
+                                continue;
+                            }
+                            let (x, y) = self.grid.edge_cells(e);
+                            let o = if x == c { y } else { x };
+                            if comp[o] == id {
+                                continue;
+                            }
+                            if !is_member(o) {
+                                if m.var[o] != 0 {
+                                    clause.push(m.var[o]);
+                                }
+                            } else {
+                                clause.push(sat.lit(e, false));
+                            }
+                        }
+                    }
+                }
+                clause.sort_unstable();
+                clause.dedup();
+                clauses.push(clause);
+            }
+        }
+        let added = clauses.len();
+        for clause in clauses {
+            sat.solver.add_clause(clause);
+        }
+        added
+    }
+
+    /// A smallest set of cells, none a member now, separating island `id`
+    /// from the clue's piece `home` in the grid (edges not decided Cut and
+    /// crossbridges). None when members link them.
+    fn sat_ll_separator(
+        &self,
+        m: &Membership,
+        comp: &[usize],
+        id: usize,
+        home: usize,
+        is_member: &dyn Fn(CellId) -> bool,
+    ) -> Option<Vec<CellId>> {
+        const INF: i32 = i32::MAX / 2;
+        let n = self.grid.num_cells();
+        // Node 2c: entry of c, 2c + 1: exit; source 2n, sink 2n + 1.
+        let (src, snk) = (2 * n, 2 * n + 1);
+        let mut head: Vec<Vec<usize>> = vec![Vec::new(); 2 * n + 2];
+        let mut to: Vec<usize> = Vec::new();
+        let mut cap: Vec<i32> = Vec::new();
+        let mut add = |head: &mut Vec<Vec<usize>>, u: usize, v: usize, c: i32| {
+            head[u].push(to.len());
+            to.push(v);
+            cap.push(c);
+            head[v].push(to.len());
+            to.push(u);
+            cap.push(0);
+        };
+        for c in 0..n {
+            if m.var[c] == 0 {
+                continue;
+            }
+            let through = if comp[c] == id || comp[c] == home || is_member(c) {
+                INF
+            } else {
+                1
+            };
+            add(&mut head, 2 * c, 2 * c + 1, through);
+            if comp[c] == id {
+                add(&mut head, src, 2 * c, INF);
+            }
+            if comp[c] == home {
+                add(&mut head, 2 * c + 1, snk, INF);
+            }
+            let mut nbrs: Vec<CellId> = self.bridge_adj[c].clone();
+            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                if self.edges[e] == EdgeState::Cut {
+                    continue;
+                }
+                let (x, y) = self.grid.edge_cells(e);
+                nbrs.push(if x == c { y } else { x });
+            }
+            for o in nbrs {
+                if m.var[o] != 0 {
+                    add(&mut head, 2 * c + 1, 2 * o, INF);
+                }
+            }
+        }
+        let mut flow = 0;
+        loop {
+            let mut prev = vec![usize::MAX; 2 * n + 2];
+            let mut queue = std::collections::VecDeque::from([src]);
+            prev[src] = usize::MAX - 1;
+            while let Some(u) = queue.pop_front() {
+                for &k in &head[u] {
+                    let v = to[k];
+                    if cap[k] > 0 && prev[v] == usize::MAX {
+                        prev[v] = k;
+                        queue.push_back(v);
+                    }
+                }
+            }
+            if prev[snk] == usize::MAX {
+                break;
+            }
+            let mut v = snk;
+            let mut push = INF;
+            while v != src {
+                let k = prev[v];
+                push = push.min(cap[k]);
+                v = to[k ^ 1];
+            }
+            if push >= INF {
+                return None;
+            }
+            v = snk;
+            while v != src {
+                let k = prev[v];
+                cap[k] -= push;
+                cap[k ^ 1] += push;
+                v = to[k ^ 1];
+            }
+            flow += push;
+            if flow > n as i32 {
+                return None;
+            }
+        }
+        // Cells whose entry the source still reaches but whose exit it does not.
+        let mut seen = vec![false; 2 * n + 2];
+        let mut stack = vec![src];
+        seen[src] = true;
+        while let Some(u) = stack.pop() {
+            for &k in &head[u] {
+                if cap[k] > 0 && !seen[to[k]] {
+                    seen[to[k]] = true;
+                    stack.push(to[k]);
+                }
+            }
+        }
+        Some(
+            (0..n)
+                .filter(|&c| m.var[c] != 0 && seen[2 * c] && !seen[2 * c + 1])
+                .collect(),
+        )
+    }
+}

@@ -79,13 +79,97 @@ impl PalisadeKind {
     }
 }
 
+/// Balance clue: etched cells against unetched cells in the piece.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BalanceKind {
+    /// `(`: more etched cells
+    MoreEtched,
+    /// `)`: fewer etched cells
+    FewerEtched,
+    /// `()`: exactly half etched
+    Half,
+}
+
+impl BalanceKind {
+    pub fn holds(self, etched: usize, area: usize) -> bool {
+        let unetched = area - etched;
+        match self {
+            Self::MoreEtched => etched > unetched,
+            Self::FewerEtched => etched < unetched,
+            Self::Half => etched == unetched,
+        }
+    }
+}
+
+/// Anchor clue: the side of the glass the piece must touch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Direction {
+    North,
+    East,
+    South,
+    West,
+}
+
+/// Calipers clue: the aspect of the piece's bounding box.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CalipersKind {
+    /// `<!>`: taller than wide
+    Tall,
+    /// `<->`: wider than tall
+    Wide,
+    /// `<#>`: square
+    Square,
+}
+
+impl CalipersKind {
+    pub fn holds(self, height: usize, width: usize) -> bool {
+        match self {
+            Self::Tall => height > width,
+            Self::Wide => width > height,
+            Self::Square => width == height,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum CellClue {
-    Area { cell: CellId, value: usize },
-    Rose { cell: CellId, symbol: u8 },
-    Polyomino { cell: CellId, shape: Shape },
-    Palisade { cell: CellId, kind: PalisadeKind },
-    Compass { cell: CellId, compass: CompassData },
+    Area {
+        cell: CellId,
+        value: usize,
+    },
+    Rose {
+        cell: CellId,
+        symbol: u8,
+    },
+    Polyomino {
+        cell: CellId,
+        shape: Shape,
+    },
+    Palisade {
+        cell: CellId,
+        kind: PalisadeKind,
+    },
+    Compass {
+        cell: CellId,
+        compass: CompassData,
+    },
+    Balance {
+        cell: CellId,
+        kind: BalanceKind,
+    },
+    Anchor {
+        cell: CellId,
+        dir: Direction,
+    },
+    Calipers {
+        cell: CellId,
+        kind: CalipersKind,
+    },
+    /// Replica letter, 0 = `A`.
+    Replica {
+        cell: CellId,
+        letter: u8,
+    },
 }
 
 impl CellClue {
@@ -95,7 +179,11 @@ impl CellClue {
             | Self::Rose { cell, .. }
             | Self::Polyomino { cell, .. }
             | Self::Palisade { cell, .. }
-            | Self::Compass { cell, .. } => *cell,
+            | Self::Compass { cell, .. }
+            | Self::Balance { cell, .. }
+            | Self::Anchor { cell, .. }
+            | Self::Calipers { cell, .. }
+            | Self::Replica { cell, .. } => *cell,
         }
     }
 }
@@ -126,6 +214,23 @@ pub struct VertexClue {
     pub value: usize,
 }
 
+/// Crossbridge at a vertex, joining diagonal cells into one piece.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BridgeKind {
+    /// `/`: upper-right and lower-left
+    Slash,
+    /// `\`: upper-left and lower-right
+    Backslash,
+    /// `X`: both
+    Both,
+}
+
+#[derive(Clone, Debug)]
+pub struct Crossbridge {
+    pub vertex: VertexId,
+    pub kind: BridgeKind,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GlobalRules {
     pub shape_bank: Vec<Shape>,
@@ -140,6 +245,10 @@ pub struct GlobalRules {
     pub non_boxy: bool,
     pub bricky: bool,
     pub loopy: bool,
+    /// Every section of a piece has the same shape.
+    pub submatch: bool,
+    /// Every piece consists of exactly this many sections.
+    pub sectioned: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -147,5 +256,31 @@ pub struct Puzzle {
     pub cell_clues: Vec<CellClue>,
     pub edge_clues: Vec<EdgeClue>,
     pub vertex_clues: Vec<VertexClue>,
+    pub crossbridges: Vec<Crossbridge>,
+    /// Etched cells (empty when there are none).
+    pub etched: Vec<bool>,
     pub rules: GlobalRules,
+}
+
+impl Puzzle {
+    pub fn is_etched(&self, c: CellId) -> bool {
+        self.etched.get(c).copied().unwrap_or(false)
+    }
+
+    /// Whether the puzzle uses any clue or rule of the first DLC (LL),
+    /// which only some solver paths understand.
+    pub fn uses_ll(&self) -> bool {
+        !self.crossbridges.is_empty()
+            || self.rules.submatch
+            || self.rules.sectioned.is_some()
+            || self.cell_clues.iter().any(|c| {
+                matches!(
+                    c,
+                    CellClue::Balance { .. }
+                        | CellClue::Anchor { .. }
+                        | CellClue::Calipers { .. }
+                        | CellClue::Replica { .. }
+                )
+            })
+    }
 }

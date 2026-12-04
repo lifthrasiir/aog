@@ -187,12 +187,15 @@ impl Solver {
                             }
                         }
                     }
-                    CellClue::Rose { .. } => {}
+                    CellClue::Rose { .. } | CellClue::Replica { .. } => {}
+                    CellClue::Balance { .. }
+                    | CellClue::Anchor { .. }
+                    | CellClue::Calipers { .. } => {}
                 }
             }
         }
 
-        true
+        self.piece_ll_ok(cells)
     }
 
     fn generate_placements(&self, cell_min: &[usize], cell_max: &[usize]) -> Vec<Piece> {

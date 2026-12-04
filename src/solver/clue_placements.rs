@@ -190,8 +190,12 @@ impl Solver {
                     }
                     rose_seen |= bit;
                 }
-                CellClue::Palisade { .. } => {}
+                CellClue::Palisade { .. } | CellClue::Replica { .. } => {}
+                CellClue::Balance { .. } | CellClue::Anchor { .. } | CellClue::Calipers { .. } => {}
             }
+        }
+        if !self.piece_ll_ok(cells) {
+            return false;
         }
         // Rose window: every piece holds exactly one cell of each symbol.
         rose_seen == u64::from(self.rose_bits_all)

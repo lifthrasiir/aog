@@ -55,6 +55,12 @@ impl Solver {
                         q.push_back(other);
                     }
                 }
+                for &other in &self.bridge_adj[cur] {
+                    if comp[other] == usize::MAX {
+                        comp[other] = num_pieces;
+                        q.push_back(other);
+                    }
+                }
             }
             num_pieces += 1;
         }
@@ -117,12 +123,36 @@ impl Solver {
             tracing::debug!(check = "junctions", "validate failed");
             return false;
         }
+        if !self.validate_ll(pieces, &cell_piece) {
+            tracing::debug!(check = "ll", "validate failed");
+            return false;
+        }
 
         true
     }
 
+    /// Crossbridges join their cells, submatch, sectioned, balance, anchor,
+    /// calipers and replica clues hold.
+    fn validate_ll(&self, pieces: &[Piece], cell_piece: &[usize]) -> bool {
+        if !self.ll {
+            return true;
+        }
+        if self
+            .bridges
+            .iter()
+            .any(|&(a, b)| cell_piece[a] != cell_piece[b])
+        {
+            return false;
+        }
+        if pieces.iter().any(|p| !self.piece_ll_ok(&p.cells)) {
+            return false;
+        }
+        self.replica_violations(pieces, cell_piece).is_empty()
+    }
+
     /// Bricky forbids 4 split edges at a vertex, loopy forbids 3. Edges along the
-    /// grid border or next to a missing cell count as split.
+    /// grid border or next to a missing cell count as split. A crossbridge
+    /// vertex is no junction.
     fn validate_junctions(&self, cell_piece: &[usize]) -> bool {
         let (bricky, loopy) = (self.puzzle.rules.bricky, self.puzzle.rules.loopy);
         if !bricky && !loopy {
@@ -145,6 +175,14 @@ impl Solver {
                     if (a.is_some() || b.is_some()) && a != b {
                         splits += 1;
                     }
+                }
+                if self
+                    .puzzle
+                    .crossbridges
+                    .iter()
+                    .any(|b| b.vertex == self.grid.vertex(i, j))
+                {
+                    continue;
                 }
                 if (bricky && splits == 4) || (loopy && splits == 3) {
                     return false;
@@ -309,7 +347,12 @@ impl Solver {
                         return false;
                     }
                 }
-                CellClue::Rose { .. } => {}
+                CellClue::Rose { .. } | CellClue::Replica { .. } => {}
+                CellClue::Balance { .. } | CellClue::Anchor { .. } | CellClue::Calipers { .. } => {
+                    if !self.ll_clue_holds(clue, &piece.cells) {
+                        return false;
+                    }
+                }
                 CellClue::Polyomino { shape, .. } => {
                     if canonical(&piece.canonical) != canonical(shape) {
                         tracing::debug!(check = "polyomino_clue", "validate failed");
@@ -725,9 +768,15 @@ impl Solver {
                             return false;
                         }
                     }
-                    CellClue::Rose { .. } => {}
+                    CellClue::Rose { .. } | CellClue::Replica { .. } => {}
+                    CellClue::Balance { .. }
+                    | CellClue::Anchor { .. }
+                    | CellClue::Calipers { .. } => {}
                 }
             }
+        }
+        if !self.piece_ll_ok(cells) {
+            return false;
         }
         if roses != self.rose_bits_all {
             return false;
