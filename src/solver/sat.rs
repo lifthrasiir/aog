@@ -37,6 +37,9 @@ pub(super) struct Sat {
     pub(super) member: Vec<Vec<i32>>,
     /// Watchtower diagonals: (variable "same piece", cell, cell).
     pub(super) diagonals: Vec<(i32, CellId, CellId)>,
+    /// Bipartite size-separation 2-coloring (`hi_size[c]` = cell belongs to an
+    /// `eff_max_area`-piece when `size_separation && eff_max_area == eff_min_area + 1`).
+    pub(super) bipartite_hi: Vec<i32>,
 }
 
 impl Sat {
@@ -149,7 +152,7 @@ impl Solver {
                 let clause: Vec<i32> = sat.real.iter().map(|&e| sat.lit(e, !cut[e])).collect();
                 sat.solver.add_clause(clause);
             }
-            if rounds % 1000 == 0 {
+            if rounds == 1 || rounds == 10 || rounds == 100 || rounds % 1000 == 0 {
                 tracing::debug!(
                     rounds,
                     secs = started.elapsed().as_secs_f64(),
@@ -197,6 +200,7 @@ impl Solver {
             anchors: Vec::new(),
             member: Vec::new(),
             diagonals: Vec::new(),
+            bipartite_hi: Vec::new(),
         };
         // Decided edges.
         for &e in &sat.real.clone() {
@@ -207,12 +211,325 @@ impl Solver {
             }
         }
         self.sat_vertex_clauses(&mut sat);
+        self.sat_loopy_clauses(&mut sat);
+        self.sat_bipartite_size_clauses(&mut sat);
+        self.sat_small_piece_clauses(&mut sat);
         self.sat_palisade_clauses(&mut sat);
         self.sat_clue_table_clauses(&mut sat);
         if !self.sat_plain {
             self.sat_anchor_clauses(&mut sat);
         }
         sat
+    }
+
+    /// Forbid tiny sealed pieces statically when `eff_min_area >= 2`, `>= 3`, or `non_boxy`.
+    fn sat_small_piece_clauses(&self, sat: &mut Sat) {
+        let min_a = self.eff_min_area;
+        let non_boxy = self.puzzle.rules.non_boxy;
+        if min_a < 2 && !non_boxy {
+            return;
+        }
+        let n = self.grid.num_cells();
+        // No isolated 1-cell pieces when min_area >= 2.
+        if min_a >= 2 {
+            for c in 0..n {
+                if !self.grid.cell_exists[c] {
+                    continue;
+                }
+                let clause: Vec<i32> = self
+                    .grid
+                    .cell_edges(c)
+                    .into_iter()
+                    .flatten()
+                    .filter(|&e| sat.var[e] != 0)
+                    .map(|e| sat.lit(e, false))
+                    .collect();
+                sat.solver.add_clause(clause);
+            }
+        }
+        // Helper: forbid a small connected cell set from being a sealed piece.
+        let forbid_sealed = |sat: &mut Sat, group: &[CellId]| {
+            let mut clause = Vec::new();
+            for &c in group {
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    if sat.var[e] == 0 {
+                        continue;
+                    }
+                    let (a, b) = self.grid.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    if group.contains(&o) {
+                        if c < o {
+                            clause.push(sat.lit(e, true));
+                        }
+                    } else {
+                        clause.push(sat.lit(e, false));
+                    }
+                }
+            }
+            sat.solver.add_clause(clause);
+        };
+        // No sealed 2-cell pieces when min_area >= 3.
+        if min_a >= 3 {
+            for &e in &sat.real.clone() {
+                if self.edges[e] == EdgeState::Cut {
+                    continue;
+                }
+                let (a, b) = self.grid.edge_cells(e);
+                forbid_sealed(sat, &[a, b]);
+            }
+        }
+        // Under non-boxy, forbid sealed 1x3, 3x1, and 2x2 rectangles.
+        if non_boxy {
+            let rows = self.grid.rows;
+            let cols = self.grid.cols;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let c0 = self.grid.cell_id(r, c);
+                    if !self.grid.cell_exists[c0] {
+                        continue;
+                    }
+                    if c + 2 < cols {
+                        let c1 = self.grid.cell_id(r, c + 1);
+                        let c2 = self.grid.cell_id(r, c + 2);
+                        if self.grid.cell_exists[c1] && self.grid.cell_exists[c2] {
+                            forbid_sealed(sat, &[c0, c1, c2]);
+                        }
+                    }
+                    if r + 2 < rows {
+                        let c1 = self.grid.cell_id(r + 1, c);
+                        let c2 = self.grid.cell_id(r + 2, c);
+                        if self.grid.cell_exists[c1] && self.grid.cell_exists[c2] {
+                            forbid_sealed(sat, &[c0, c1, c2]);
+                        }
+                    }
+                    if r + 1 < rows && c + 1 < cols {
+                        let c1 = self.grid.cell_id(r, c + 1);
+                        let c2 = self.grid.cell_id(r + 1, c);
+                        let c3 = self.grid.cell_id(r + 1, c + 1);
+                        if self.grid.cell_exists[c1]
+                            && self.grid.cell_exists[c2]
+                            && self.grid.cell_exists[c3]
+                        {
+                            forbid_sealed(sat, &[c0, c1, c2, c3]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Global 2-coloring for `loopy` (every vertex has even cut-degree 0/2/4):
+    /// cells touching the outer face have color 1, cells around each interior
+    /// hole share one color, and every interior edge is Cut iff its endpoints
+    /// have opposite colors.
+    fn sat_loopy_clauses(&self, sat: &mut Sat) {
+        if !self.puzzle.rules.loopy {
+            return;
+        }
+        let rows = self.grid.rows;
+        let cols = self.grid.cols;
+        let n = self.grid.num_cells();
+        // Flood-fill missing cells (and outside the bounding box) in padded grid.
+        let pr = rows + 2;
+        let pc = cols + 2;
+        let exists_padded = |r: usize, c: usize| -> bool {
+            if r == 0 || c == 0 || r > rows || c > cols {
+                return false;
+            }
+            self.grid.cell_exists[self.grid.cell_id(r - 1, c - 1)]
+        };
+        let mut outside = vec![false; pr * pc];
+        let mut q = std::collections::VecDeque::from([(0usize, 0usize)]);
+        outside[0] = true;
+        while let Some((r, c)) = q.pop_front() {
+            for (dr, dc) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                let nr = r as isize + dr;
+                let nc = c as isize + dc;
+                if nr < 0 || nc < 0 || nr as usize >= pr || nc as usize >= pc {
+                    continue;
+                }
+                let (nr, nc) = (nr as usize, nc as usize);
+                let idx = nr * pc + nc;
+                if !outside[idx] && !exists_padded(nr, nc) {
+                    outside[idx] = true;
+                    q.push_back((nr, nc));
+                }
+            }
+        }
+        // Identify interior hole components of missing cells.
+        let mut hole_id = vec![usize::MAX; pr * pc];
+        let mut num_holes = 0usize;
+        for r in 1..=rows {
+            for c in 1..=cols {
+                let idx = r * pc + c;
+                if !exists_padded(r, c) && !outside[idx] && hole_id[idx] == usize::MAX {
+                    let hid = num_holes;
+                    num_holes += 1;
+                    hole_id[idx] = hid;
+                    let mut hq = std::collections::VecDeque::from([(r, c)]);
+                    while let Some((hr, hc)) = hq.pop_front() {
+                        for (dr, dc) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                            let nr = (hr as isize + dr) as usize;
+                            let nc = (hc as isize + dc) as usize;
+                            let nidx = nr * pc + nc;
+                            if !exists_padded(nr, nc)
+                                && !outside[nidx]
+                                && hole_id[nidx] == usize::MAX
+                            {
+                                hole_id[nidx] = hid;
+                                hq.push_back((nr, nc));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut color = vec![0i32; n];
+        let mut is_border = vec![false; n];
+        for c in 0..n {
+            if self.grid.cell_exists[c] {
+                color[c] = sat.new_var();
+            }
+        }
+        let hole_vars: Vec<i32> = (0..num_holes).map(|_| sat.new_var()).collect();
+
+        for r in 0..rows {
+            for c in 0..cols {
+                let cid = self.grid.cell_id(r, c);
+                if !self.grid.cell_exists[cid] {
+                    continue;
+                }
+                let cv = color[cid];
+                for (dr, dc) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                    let nr = (r as isize + 1 + dr) as usize;
+                    let nc = (c as isize + 1 + dc) as usize;
+                    let nidx = nr * pc + nc;
+                    if outside[nidx] {
+                        if !is_border[cid] {
+                            is_border[cid] = true;
+                            sat.solver.add_clause([cv]);
+                        }
+                    } else if hole_id[nidx] != usize::MAX {
+                        let hv = hole_vars[hole_id[nidx]];
+                        sat.solver.add_clause([-cv, hv]);
+                        sat.solver.add_clause([cv, -hv]);
+                    }
+                }
+            }
+        }
+
+        for &e in &sat.real {
+            let (a, b) = self.grid.edge_cells(e);
+            let (ca, cb) = (color[a], color[b]);
+            let cut = sat.lit(e, true);
+            sat.solver.add_clause([-cut, ca, cb]);
+            sat.solver.add_clause([-cut, -ca, -cb]);
+            sat.solver.add_clause([cut, -ca, cb]);
+            sat.solver.add_clause([cut, ca, -cb]);
+        }
+
+        // If every piece has exact area `a` (< total_cells), total color-1 cells
+        // (fixed border cells + free color-1 cells) must be a proper multiple of `a`.
+        if self.eff_min_area == self.eff_max_area
+            && self.eff_min_area >= 2
+            && self.eff_min_area < self.total_cells
+        {
+            let a = self.eff_min_area;
+            let fixed_ones = is_border.iter().filter(|&&b| b).count();
+            let free_lits: Vec<i32> = (0..n)
+                .filter(|&c| self.grid.cell_exists[c] && !is_border[c])
+                .map(|c| color[c])
+                .collect();
+            let total = self.total_cells;
+            let free_n = free_lits.len();
+            let valid_free: Vec<usize> = (0..=free_n)
+                .filter(|&f| {
+                    let s = fixed_ones + f;
+                    s >= a && s < total && s.is_multiple_of(a)
+                })
+                .collect();
+            if valid_free.is_empty() {
+                sat.solver.add_clause([]);
+            } else if free_n > 0 {
+                let out = sat.totalizer(&free_lits, free_n);
+                let min_f = valid_free[0];
+                let max_f = *valid_free.last().unwrap();
+                if min_f >= 1 {
+                    sat.solver.add_clause([out[min_f - 1]]);
+                }
+                if max_f < free_n {
+                    sat.solver.add_clause([-out[max_f]]);
+                }
+                for f in 1..free_n {
+                    if valid_free.binary_search(&f).is_err() {
+                        sat.solver.add_clause([-out[f - 1], out[f]]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bipartite 2-coloring when `size_separation` and `eff_max_area == eff_min_area + 1`:
+    /// adjacent pieces alternate between `lo` and `hi = lo + 1`, so `cut[e] <=> hi[a] != hi[b]`.
+    fn sat_bipartite_size_clauses(&self, sat: &mut Sat) {
+        if !self.puzzle.rules.size_separation || self.eff_max_area != self.eff_min_area + 1 {
+            return;
+        }
+        let lo = self.eff_min_area;
+        let hi = self.eff_max_area;
+        let n = self.grid.num_cells();
+        let mut hi_var = vec![0i32; n];
+        let mut hi_lits = Vec::with_capacity(self.total_cells);
+        for c in 0..n {
+            if self.grid.cell_exists[c] {
+                let v = sat.new_var();
+                hi_var[c] = v;
+                hi_lits.push(v);
+                if let Some(req) = self.required_area(c) {
+                    if req == hi {
+                        sat.solver.add_clause([v]);
+                    } else if req == lo {
+                        sat.solver.add_clause([-v]);
+                    } else {
+                        sat.solver.add_clause([]);
+                    }
+                }
+            }
+        }
+        for &e in &sat.real {
+            let (a, b) = self.grid.edge_cells(e);
+            let (ha, hb) = (hi_var[a], hi_var[b]);
+            let cut = sat.lit(e, true);
+            sat.solver.add_clause([-cut, ha, hb]);
+            sat.solver.add_clause([-cut, -ha, -hb]);
+            sat.solver.add_clause([cut, -ha, hb]);
+            sat.solver.add_clause([cut, ha, -hb]);
+        }
+        let total = hi_lits.len();
+        let valid: Vec<usize> = (0..=total)
+            .filter(|&s| s.is_multiple_of(hi) && (total - s).is_multiple_of(lo))
+            .collect();
+        if valid.is_empty() {
+            sat.solver.add_clause([]);
+            sat.bipartite_hi = hi_var;
+            return;
+        }
+        let out = sat.totalizer(&hi_lits, total);
+        let min_v = valid[0];
+        let max_v = *valid.last().unwrap();
+        if min_v >= 1 {
+            sat.solver.add_clause([out[min_v - 1]]);
+        }
+        if max_v < total {
+            sat.solver.add_clause([-out[max_v]]);
+        }
+        for x in 1..total {
+            if valid.binary_search(&x).is_err() {
+                sat.solver.add_clause([-out[x - 1], out[x]]);
+            }
+        }
+        sat.bipartite_hi = hi_var;
     }
 
     /// Encode pre-computed exhaustive clue placement tables as edge clauses,
@@ -560,6 +877,27 @@ impl Solver {
         added
     }
 
+    /// Boundary edges of piece `cells` (each must be Uncut for the piece to grow).
+    fn sat_boundary_uncut(&self, sat: &Sat, cells: &[CellId], of: &[usize]) -> Vec<i32> {
+        let p = of[cells[0]];
+        let mut lits = Vec::new();
+        for &c in cells {
+            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                if sat.var[e] == 0 {
+                    continue;
+                }
+                let (a, b) = self.grid.edge_cells(e);
+                let o = if a == c { b } else { a };
+                if of[o] != p {
+                    lits.push(sat.lit(e, false));
+                }
+            }
+        }
+        lits.sort_unstable();
+        lits.dedup();
+        lits
+    }
+
     /// Literals saying "this piece is not exactly `cells`": a spanning-tree
     /// edge is Cut or a boundary edge is Uncut.
     fn sat_not_piece(&self, sat: &Sat, cut: &[bool], cells: &[CellId], of: &[usize]) -> Vec<i32> {
@@ -595,6 +933,14 @@ impl Solver {
         let mut added = 0;
         let solitude = self.puzzle.rules.solitude;
         let rose_all = self.rose_bits_all;
+        let bip_vals: Vec<bool> = if sat.bipartite_hi.is_empty() {
+            Vec::new()
+        } else {
+            sat.bipartite_hi
+                .iter()
+                .map(|&v| v != 0 && sat.solver.value(v) == Some(true))
+                .collect()
+        };
         for cells in &parts.cells {
             let size = cells.len();
             let mut area: Option<(CellId, usize)> = None;
@@ -636,8 +982,18 @@ impl Solver {
                 added += 1;
                 continue;
             }
-            let hi = area.map_or(self.eff_max_area, |(_, v)| v);
-            let lo = area.map_or(self.eff_min_area, |(_, v)| v);
+            let (lo, hi) = if let Some((_, v)) = area {
+                (v, v)
+            } else if !bip_vals.is_empty() {
+                let sz = if bip_vals[cells[0]] {
+                    self.eff_max_area
+                } else {
+                    self.eff_min_area
+                };
+                (sz, sz)
+            } else {
+                (self.eff_min_area, self.eff_max_area)
+            };
             let rose_missing = rose_all != 0 && {
                 let mut have = 0u8;
                 for (s, at) in rose_at.iter().enumerate() {
@@ -650,13 +1006,26 @@ impl Solver {
             if size > hi {
                 // A connected part of hi + 1 cells (around the clue) breaks.
                 let start = area.map_or(cells[0], |(c, _)| c);
-                let clause = self.sat_subtree_cut(sat, cut, start, hi + 1);
+                let mut clause = self.sat_subtree_cut(sat, cut, start, hi + 1);
+                if area.is_none() && !bip_vals.is_empty() && !bip_vals[start] {
+                    // This piece was capped at eff_min_area only because start has hi_size=false.
+                    clause.push(sat.bipartite_hi[start]);
+                }
                 sat.solver.add_clause(clause);
                 added += 1;
             } else if size < lo || (solitude && clue_cell.is_none()) || rose_missing {
                 // Too small or missing something: it must grow.
                 let p = parts.of[cells[0]];
                 let mut clause = Vec::new();
+                if size < lo
+                    && area.is_none()
+                    && !bip_vals.is_empty()
+                    && bip_vals[cells[0]]
+                    && size >= self.eff_min_area
+                {
+                    // This piece only needed eff_max_area because cells[0] has hi_size=true.
+                    clause.push(-sat.bipartite_hi[cells[0]]);
+                }
                 for &c in cells {
                     for e in self.grid.cell_edges(c).into_iter().flatten() {
                         let (a, b) = self.grid.edge_cells(e);
@@ -669,7 +1038,12 @@ impl Solver {
                 sat.solver.add_clause(clause);
                 added += 1;
             } else if !self.sat_piece_shape_ok(cells) {
-                let clause = self.sat_not_piece(sat, cut, cells, &parts.of);
+                let clause = if size == self.eff_min_area || area.is_some() {
+                    // Cannot shrink below `size`, so this invalid piece must grow.
+                    self.sat_boundary_uncut(sat, cells, &parts.of)
+                } else {
+                    self.sat_not_piece(sat, cut, cells, &parts.of)
+                };
                 sat.solver.add_clause(clause);
                 added += 1;
             }
@@ -700,6 +1074,7 @@ impl Solver {
                 }
             }
         }
+        let mut extra_clauses = 0usize;
         for clue in &self.puzzle.edge_clues {
             let (a, b) = self.grid.edge_cells(clue.edge);
             if !self.grid.cell_exists[a] || !self.grid.cell_exists[b] {
@@ -710,20 +1085,96 @@ impl Solver {
                 continue; // left to the consistency clauses
             }
             let (x, y) = (&pieces[p], &pieces[q]);
-            let ok = match clue.kind {
-                EdgeClueKind::Delta => x.canonical != y.canonical,
-                EdgeClueKind::Gemini => x.canonical == y.canonical,
-                EdgeClueKind::Inequality { smaller_first } => {
-                    if smaller_first {
-                        x.area < y.area
-                    } else {
-                        y.area < x.area
+            match clue.kind {
+                EdgeClueKind::Delta => {
+                    if x.canonical == y.canonical {
+                        bad.push(vec![p, q]);
                     }
                 }
-                EdgeClueKind::Diff { value } => x.area.abs_diff(y.area) == value,
-            };
-            if !ok {
-                bad.push(vec![p, q]);
+                EdgeClueKind::Gemini => {
+                    if x.canonical != y.canonical {
+                        if x.area > y.area {
+                            let mut clause = self.sat_subtree_cut(sat, cut, a, y.area + 1);
+                            clause.extend(self.sat_boundary_uncut(sat, &parts.cells[q], &parts.of));
+                            clause.sort_unstable();
+                            clause.dedup();
+                            sat.solver.add_clause(clause);
+                            extra_clauses += 1;
+                        } else if y.area > x.area {
+                            let mut clause = self.sat_subtree_cut(sat, cut, b, x.area + 1);
+                            clause.extend(self.sat_boundary_uncut(sat, &parts.cells[p], &parts.of));
+                            clause.sort_unstable();
+                            clause.dedup();
+                            sat.solver.add_clause(clause);
+                            extra_clauses += 1;
+                        } else {
+                            bad.push(vec![p, q]);
+                        }
+                    }
+                }
+                EdgeClueKind::Inequality { smaller_first } => {
+                    let (big_cell, big_area, small_p, small_area) = if smaller_first {
+                        (a, x.area, q, y.area)
+                    } else {
+                        (b, y.area, p, x.area)
+                    };
+                    if big_area >= small_area {
+                        let mut clause = self.sat_subtree_cut(sat, cut, big_cell, small_area);
+                        clause.extend(self.sat_boundary_uncut(
+                            sat,
+                            &parts.cells[small_p],
+                            &parts.of,
+                        ));
+                        clause.sort_unstable();
+                        clause.dedup();
+                        sat.solver.add_clause(clause);
+                        extra_clauses += 1;
+                    }
+                }
+                EdgeClueKind::Diff { value } => {
+                    let diff = x.area.abs_diff(y.area);
+                    if diff != value {
+                        if x.area > y.area + value {
+                            let mut clause =
+                                self.sat_subtree_cut(sat, cut, a, y.area + value + 1);
+                            clause.extend(self.sat_boundary_uncut(sat, &parts.cells[q], &parts.of));
+                            clause.sort_unstable();
+                            clause.dedup();
+                            sat.solver.add_clause(clause);
+                            extra_clauses += 1;
+                        } else if y.area > x.area + value {
+                            let mut clause =
+                                self.sat_subtree_cut(sat, cut, b, x.area + value + 1);
+                            clause.extend(self.sat_boundary_uncut(sat, &parts.cells[p], &parts.of));
+                            clause.sort_unstable();
+                            clause.dedup();
+                            sat.solver.add_clause(clause);
+                            extra_clauses += 1;
+                        } else {
+                            // |x - y| < value: if neither piece grows, to reach difference
+                            // `value` either y shrinks to <= x - value (only possible if
+                            // x >= eff_min + value) or x shrinks to <= y - value (only if
+                            // y >= eff_min + value).
+                            let mut clause =
+                                self.sat_boundary_uncut(sat, &parts.cells[p], &parts.of);
+                            clause.extend(self.sat_boundary_uncut(sat, &parts.cells[q], &parts.of));
+                            if x.area >= self.eff_min_area + value {
+                                clause.extend(
+                                    self.sat_subtree_cut(sat, cut, b, x.area - value + 1),
+                                );
+                            }
+                            if y.area >= self.eff_min_area + value {
+                                clause.extend(
+                                    self.sat_subtree_cut(sat, cut, a, y.area - value + 1),
+                                );
+                            }
+                            clause.sort_unstable();
+                            clause.dedup();
+                            sat.solver.add_clause(clause);
+                            extra_clauses += 1;
+                        }
+                    }
+                }
             }
         }
         if rules.mismatch {
@@ -768,10 +1219,11 @@ impl Solver {
             clause.dedup();
             sat.solver.add_clause(clause);
         }
-        bad.len()
+        bad.len() + extra_clauses
     }
 
-    /// Tree edges of a connected part of `k` cells grown from `start`.
+    /// Tree edges of a connected part of `k` cells grown from `start`,
+    /// preferring already-decided Uncut edges (0-1 BFS) for shorter clauses.
     fn sat_subtree_cut(&self, sat: &Sat, cut: &[bool], start: CellId, k: usize) -> Vec<i32> {
         let n = self.grid.num_cells();
         let mut seen = vec![false; n];
@@ -780,17 +1232,30 @@ impl Solver {
         let mut count = 1;
         let mut lits = Vec::new();
         while let Some(c) = queue.pop_front() {
-            for e in self.grid.cell_edges(c).into_iter().flatten() {
-                if count >= k {
-                    return lits;
-                }
-                let (a, b) = self.grid.edge_cells(e);
-                let o = if a == c { b } else { a };
-                if self.grid.cell_exists[o] && !cut[e] && !seen[o] {
-                    seen[o] = true;
-                    count += 1;
-                    lits.push(sat.lit(e, true));
-                    queue.push_back(o);
+            if count >= k {
+                break;
+            }
+            for want_uncut in [true, false] {
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    if count >= k {
+                        return lits;
+                    }
+                    let is_fixed_uncut = self.edges[e] == EdgeState::Uncut;
+                    if is_fixed_uncut != want_uncut {
+                        continue;
+                    }
+                    let (a, b) = self.grid.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    if self.grid.cell_exists[o] && !cut[e] && !seen[o] {
+                        seen[o] = true;
+                        count += 1;
+                        if is_fixed_uncut {
+                            queue.push_front(o);
+                        } else {
+                            lits.push(sat.lit(e, true));
+                            queue.push_back(o);
+                        }
+                    }
                 }
             }
         }
