@@ -398,8 +398,24 @@ impl Solver {
         let mut cell_to_piece = vec![usize::MAX; self.grid.num_cells()];
 
         if has_edge_constraints || !watchtower_verts.is_empty() {
-            tracing::info!(placements = placements.len(), "piece-based search with incremental edge-clue check");
-            self.backtrack_normal_with_check(dlx, placements, watchtower_verts, &mut cell_to_piece);
+            if placements.len() <= 5000 && !self.puzzle.edge_clues.is_empty() {
+                tracing::info!(
+                    placements = placements.len(),
+                    "piece-based exact cover via SAT"
+                );
+                self.solve_pieces_sat(&placements);
+            } else {
+                tracing::info!(
+                    placements = placements.len(),
+                    "piece-based search with incremental edge-clue check"
+                );
+                self.backtrack_normal_with_check(
+                    dlx,
+                    placements,
+                    watchtower_verts,
+                    &mut cell_to_piece,
+                );
+            }
         } else {
             let mut solution = Vec::new();
             dlx.search(&mut solution, &mut |sol_rows| {
@@ -624,5 +640,360 @@ impl Solver {
             self.restore(snap);
             !self.halted()
         });
+    }
+
+    /// Solve a shape-bank exact cover with edge clues / global rules directly in CaDiCaL.
+    fn solve_pieces_sat(&mut self, placements: &[Piece]) {
+        use std::collections::HashMap;
+
+        let np = placements.len();
+        if np == 0 {
+            return;
+        }
+        let n = self.grid.num_cells();
+        let ne = self.grid.num_edges();
+        let mut solver = cadical::Solver::<super::sat::StopFlag>::new();
+        solver.set_callbacks(Some(super::sat::StopFlag(self.stop.clone())));
+        let mut top = np as i32; // placement i has var (i + 1)
+        let pvar = |i: usize| (i + 1) as i32;
+
+        // Sequential-counter at-most-one helper (3k clauses, O(k) vars).
+        let add_amo = |solver: &mut cadical::Solver<super::sat::StopFlag>,
+                       top: &mut i32,
+                       lits: &[i32]| {
+            if lits.len() <= 1 {
+                return;
+            }
+            if lits.len() <= 4 {
+                for i in 0..lits.len() {
+                    for j in (i + 1)..lits.len() {
+                        solver.add_clause([-lits[i], -lits[j]]);
+                    }
+                }
+                return;
+            }
+            let k = lits.len();
+            let mut s = Vec::with_capacity(k - 1);
+            for _ in 0..(k - 1) {
+                *top += 1;
+                s.push(*top);
+            }
+            solver.add_clause([-lits[0], s[0]]);
+            for i in 1..(k - 1) {
+                solver.add_clause([-lits[i], s[i]]);
+                solver.add_clause([-s[i - 1], s[i]]);
+                solver.add_clause([-lits[i], -s[i - 1]]);
+            }
+            solver.add_clause([-lits[k - 1], -s[k - 2]]);
+        };
+
+        // Map each existing cell to placements covering it.
+        let mut cell_covers: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, p) in placements.iter().enumerate() {
+            for &c in &p.cells {
+                cell_covers[c].push(i);
+            }
+        }
+        for c in 0..n {
+            if !self.grid.cell_exists[c] {
+                continue;
+            }
+            let lits: Vec<i32> = cell_covers[c].iter().map(|&i| pvar(i)).collect();
+            if lits.is_empty() {
+                return;
+            }
+            solver.add_clause(lits.clone());
+            add_amo(&mut solver, &mut top, &lits);
+        }
+
+        // Mismatch: at most one placement per canonical shape.
+        let mut shape_id_map: HashMap<&Shape, usize> = HashMap::new();
+        let mut p_shape: Vec<usize> = Vec::with_capacity(np);
+        for p in placements {
+            let next = shape_id_map.len();
+            let sid = *shape_id_map.entry(&p.canonical).or_insert(next);
+            p_shape.push(sid);
+        }
+        if self.puzzle.rules.mismatch {
+            let mut by_shape: Vec<Vec<i32>> = vec![Vec::new(); shape_id_map.len()];
+            for (i, &sid) in p_shape.iter().enumerate() {
+                by_shape[sid].push(pvar(i));
+            }
+            for lits in &by_shape {
+                add_amo(&mut solver, &mut top, lits);
+            }
+        }
+
+        // Helper: create/cache cell-area indicator vars for cells that need them.
+        let mut cell_area_vars: HashMap<CellId, HashMap<usize, i32>> = HashMap::new();
+        let get_cell_areas = |c: CellId,
+                              solver: &mut cadical::Solver<super::sat::StopFlag>,
+                              top: &mut i32,
+                              cache: &mut HashMap<CellId, HashMap<usize, i32>>|
+         -> HashMap<usize, i32> {
+            if let Some(m) = cache.get(&c) {
+                return m.clone();
+            }
+            let mut groups: HashMap<usize, Vec<i32>> = HashMap::new();
+            for &i in &cell_covers[c] {
+                groups.entry(placements[i].area).or_default().push(pvar(i));
+            }
+            let mut res = HashMap::new();
+            for (area, lits) in groups {
+                let v = if lits.len() == 1 {
+                    lits[0]
+                } else {
+                    *top += 1;
+                    let v = *top;
+                    let mut fwd = vec![-v];
+                    for &l in &lits {
+                        solver.add_clause([-l, v]);
+                        fwd.push(l);
+                    }
+                    solver.add_clause(fwd);
+                    v
+                };
+                res.insert(area, v);
+            }
+            cache.insert(c, res.clone());
+            res
+        };
+
+        // Helper: create/cache cell-shape indicator vars for cells that need them.
+        let mut cell_shape_vars: HashMap<CellId, HashMap<usize, i32>> = HashMap::new();
+        let get_cell_shapes = |c: CellId,
+                               solver: &mut cadical::Solver<super::sat::StopFlag>,
+                               top: &mut i32,
+                               cache: &mut HashMap<CellId, HashMap<usize, i32>>|
+         -> HashMap<usize, i32> {
+            if let Some(m) = cache.get(&c) {
+                return m.clone();
+            }
+            let mut groups: HashMap<usize, Vec<i32>> = HashMap::new();
+            for &i in &cell_covers[c] {
+                groups.entry(p_shape[i]).or_default().push(pvar(i));
+            }
+            let mut res = HashMap::new();
+            for (sid, lits) in groups {
+                let v = if lits.len() == 1 {
+                    lits[0]
+                } else {
+                    *top += 1;
+                    let v = *top;
+                    let mut fwd = vec![-v];
+                    for &l in &lits {
+                        solver.add_clause([-l, v]);
+                        fwd.push(l);
+                    }
+                    solver.add_clause(fwd);
+                    v
+                };
+                res.insert(sid, v);
+            }
+            cache.insert(c, res.clone());
+            res
+        };
+
+        // Edge clues.
+        for cl in &self.puzzle.edge_clues {
+            let (a, b) = self.grid.edge_cells(cl.edge);
+            if !self.grid.cell_exists[a] || !self.grid.cell_exists[b] {
+                continue;
+            }
+            match cl.kind {
+                EdgeClueKind::Diff { value } => {
+                    let ma = get_cell_areas(a, &mut solver, &mut top, &mut cell_area_vars);
+                    let mb = get_cell_areas(b, &mut solver, &mut top, &mut cell_area_vars);
+                    for (&aa, &va) in &ma {
+                        for (&ab, &vb) in &mb {
+                            if aa.abs_diff(ab) != value {
+                                solver.add_clause([-va, -vb]);
+                            }
+                        }
+                    }
+                }
+                EdgeClueKind::Inequality { smaller_first } => {
+                    let ma = get_cell_areas(a, &mut solver, &mut top, &mut cell_area_vars);
+                    let mb = get_cell_areas(b, &mut solver, &mut top, &mut cell_area_vars);
+                    for (&aa, &va) in &ma {
+                        for (&ab, &vb) in &mb {
+                            let ok = if smaller_first { aa < ab } else { ab < aa };
+                            if !ok {
+                                solver.add_clause([-va, -vb]);
+                            }
+                        }
+                    }
+                }
+                EdgeClueKind::Delta => {
+                    let ma = get_cell_shapes(a, &mut solver, &mut top, &mut cell_shape_vars);
+                    let mb = get_cell_shapes(b, &mut solver, &mut top, &mut cell_shape_vars);
+                    for (&sa, &va) in &ma {
+                        if let Some(&vb) = mb.get(&sa) {
+                            solver.add_clause([-va, -vb]);
+                        }
+                    }
+                }
+                EdgeClueKind::Gemini => {
+                    let ma = get_cell_shapes(a, &mut solver, &mut top, &mut cell_shape_vars);
+                    let mb = get_cell_shapes(b, &mut solver, &mut top, &mut cell_shape_vars);
+                    for (&sa, &va) in &ma {
+                        if let Some(&vb) = mb.get(&sa) {
+                            solver.add_clause([-va, vb]);
+                        } else {
+                            solver.add_clause([-va]);
+                        }
+                    }
+                    for (&sb, &vb) in &mb {
+                        if let Some(&va) = ma.get(&sb) {
+                            solver.add_clause([-vb, va]);
+                        } else {
+                            solver.add_clause([-vb]);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Edge cut variables (needed for size_separation, mingle_shape, bricky, loopy).
+        let need_cut = self.puzzle.rules.size_separation
+            || self.puzzle.rules.mingle_shape
+            || self.puzzle.rules.bricky
+            || self.puzzle.rules.loopy;
+        let mut edge_cut = vec![0i32; ne];
+        if need_cut {
+            for e in 0..ne {
+                let (a, b) = self.grid.edge_cells(e);
+                if !self.grid.cell_exists[a] || !self.grid.cell_exists[b] {
+                    continue;
+                }
+                top += 1;
+                let cv = top;
+                edge_cut[e] = cv;
+                // Uncut iff some placement covers both a and b.
+                let mut both = Vec::new();
+                for &i in &cell_covers[a] {
+                    if placements[i].cells.binary_search(&b).is_ok() {
+                        both.push(pvar(i));
+                        solver.add_clause([-pvar(i), -cv]);
+                    }
+                }
+                let mut c = vec![cv];
+                c.extend_from_slice(&both);
+                solver.add_clause(c);
+            }
+        }
+
+        if self.puzzle.rules.size_separation {
+            for e in 0..ne {
+                if edge_cut[e] == 0 {
+                    continue;
+                }
+                let (a, b) = self.grid.edge_cells(e);
+                let ma = get_cell_areas(a, &mut solver, &mut top, &mut cell_area_vars);
+                let mb = get_cell_areas(b, &mut solver, &mut top, &mut cell_area_vars);
+                for (&aa, &va) in &ma {
+                    if let Some(&vb) = mb.get(&aa) {
+                        solver.add_clause([-va, -vb, -edge_cut[e]]);
+                    }
+                }
+            }
+        }
+
+        if self.puzzle.rules.mingle_shape {
+            for e in 0..ne {
+                if edge_cut[e] == 0 {
+                    continue;
+                }
+                let (a, b) = self.grid.edge_cells(e);
+                let ma = get_cell_shapes(a, &mut solver, &mut top, &mut cell_shape_vars);
+                let mb = get_cell_shapes(b, &mut solver, &mut top, &mut cell_shape_vars);
+                for (&sa, &va) in &ma {
+                    if let Some(&vb) = mb.get(&sa) {
+                        solver.add_clause([-va, -vb, -edge_cut[e]]);
+                    }
+                }
+            }
+        }
+
+        if self.puzzle.rules.bricky || self.puzzle.rules.loopy {
+            let (bricky, loopy) = (self.puzzle.rules.bricky, self.puzzle.rules.loopy);
+            let exists = |c: Option<CellId>| c.is_some_and(|c| self.grid.cell_exists[c]);
+            for i in 0..=self.grid.rows {
+                for j in 0..=self.grid.cols {
+                    let [nw, ne_, sw, se] = self.grid.vertex_cells(i, j);
+                    let mut fixed = 0u8;
+                    let mut vars: Vec<(usize, i32)> = Vec::new();
+                    for (pos, (a, b)) in [(nw, ne_), (sw, se), (nw, sw), (ne_, se)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        match (exists(a), exists(b)) {
+                            (true, true) => {
+                                let e = self.grid.edge_between(a.unwrap(), b.unwrap()).unwrap();
+                                vars.push((pos, edge_cut[e]));
+                            }
+                            (false, false) => {}
+                            _ => fixed |= 1 << pos,
+                        }
+                    }
+                    for assign in 0u32..(1 << vars.len()) {
+                        let mut mask = fixed;
+                        for (k, &(pos, _)) in vars.iter().enumerate() {
+                            if assign >> k & 1 != 0 {
+                                mask |= 1 << pos;
+                            }
+                        }
+                        let cnt = mask.count_ones();
+                        let ok = !(bricky && cnt == 4) && !(loopy && cnt == 3);
+                        if !ok {
+                            let clause: Vec<i32> = vars
+                                .iter()
+                                .enumerate()
+                                .map(|(k, &(_, cv))| if assign >> k & 1 != 0 { -cv } else { cv })
+                                .collect();
+                            solver.add_clause(clause);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut cell_to_piece = vec![usize::MAX; n];
+        loop {
+            if self.halted() {
+                return;
+            }
+            match solver.solve() {
+                Some(true) => {}
+                Some(false) | None => return,
+            }
+            let chosen: Vec<usize> = (0..np)
+                .filter(|&i| solver.value(pvar(i)) == Some(true))
+                .collect();
+            let snap = self.snapshot();
+            cell_to_piece.fill(usize::MAX);
+            let pieces: Vec<Piece> = chosen
+                .iter()
+                .enumerate()
+                .map(|(pi, &idx)| {
+                    let p = placements[idx].clone();
+                    for &cid in &p.cells {
+                        cell_to_piece[cid] = pi;
+                    }
+                    p
+                })
+                .collect();
+            self.set_edges_from_pieces(&pieces, &cell_to_piece);
+            if self.validate(&pieces) {
+                self.save_solution(pieces);
+            }
+            self.restore(snap);
+            if self.halted() {
+                return;
+            }
+            // Exclude this exact set of chosen placements.
+            let block: Vec<i32> = chosen.iter().map(|&i| -pvar(i)).collect();
+            solver.add_clause(block);
+        }
     }
 }
