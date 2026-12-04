@@ -22,7 +22,7 @@ impl Sat {
 
     /// Unary counter over `lits`: output i is true iff at least i + 1 of
     /// them are, for i below `lim`.
-    fn totalizer(&mut self, lits: &[i32], lim: usize) -> Vec<i32> {
+    pub(super) fn totalizer(&mut self, lits: &[i32], lim: usize) -> Vec<i32> {
         if lits.len() == 1 {
             return lits.to_vec();
         }
@@ -60,7 +60,7 @@ impl Sat {
 
     /// Between `lo` and `hi` of `lits` are true. Returns the unary counter
     /// when asked for (`want`), else only builds what the bounds need.
-    fn cardinality(&mut self, lits: &[i32], lo: usize, hi: usize, want: bool) -> Vec<i32> {
+    pub(super) fn cardinality(&mut self, lits: &[i32], lo: usize, hi: usize, want: bool) -> Vec<i32> {
         if lits.len() < lo || lo > hi {
             self.solver.add_clause([]);
             return Vec::new();
@@ -68,7 +68,16 @@ impl Sat {
         if lits.is_empty() || (!want && lo == 0 && hi >= lits.len()) {
             return Vec::new();
         }
-        let lim = hi.saturating_add(1).min(lits.len());
+        // When only a lower bound is needed (`!want` and no upper cap),
+        // we only ever inspect `out[lo - 1]`, so cap the totalizer at `lo`.
+        let lim = if !want && hi >= lits.len() {
+            lo
+        } else {
+            hi.saturating_add(1).min(lits.len())
+        };
+        if lim == 0 {
+            return Vec::new();
+        }
         let out = self.totalizer(lits, lim);
         if lo >= 1 {
             self.solver.add_clause([out[lo - 1]]);
