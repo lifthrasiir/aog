@@ -248,21 +248,34 @@ impl Solver {
                     let blocked = blocked_for(clue_idx, Some(value));
                     let mut results = Vec::new();
                     let mut found = 0usize;
+                    let mut visits = 0usize;
+                    let mut truncated = false;
+                    let visit_budget = Self::MAX_AREA_PLACEMENTS.saturating_mul(20);
                     Self::enumerate_connected(
                         &adj,
                         start_cell,
                         &blocked,
                         &mut |cur| {
-                            if found > Self::MAX_AREA_PLACEMENTS {
+                            visits += 1;
+                            if visits > visit_budget
+                                || (visits & 0x3ff == 0 && self.halted())
+                            {
+                                truncated = true;
+                            }
+                            if truncated {
                                 return (false, false);
                             }
                             let record = cur.len() == value;
                             found += record as usize;
+                            if found > Self::MAX_AREA_PLACEMENTS {
+                                truncated = true;
+                                return (false, false);
+                            }
                             (record, cur.len() < value)
                         },
                         &mut results,
                     );
-                    if found > Self::MAX_AREA_PLACEMENTS {
+                    if truncated {
                         continue;
                     }
                     enumerated[clue_idx] = true;
