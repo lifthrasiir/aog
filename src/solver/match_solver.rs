@@ -164,16 +164,43 @@ impl Solver {
                     if self.solve_match_anchored(area) {
                         continue;
                     }
-                    // Fallback: edge search with tightened bounds
-                    tracing::info!(area, "match: area > enum max, edge search fallback");
-                    let old_min = self.eff_min_area;
-                    let old_max = self.eff_max_area;
-                    self.eff_min_area = area;
-                    self.eff_max_area = area;
-                    self.backtrack_edges();
-                    self.eff_min_area = old_min;
-                    self.eff_max_area = old_max;
-                    return;
+                    // Anchored enumeration hit budget: solve this fixed area with SAT.
+                    tracing::info!(area, pieces = num_pieces, "match: SAT fallback for fixed area");
+                    let mut sub = self.clone();
+                    sub.eff_min_area = area;
+                    sub.eff_max_area = area;
+                    sub.prop.exact_piece_count = Some(num_pieces);
+                    sub.sat_plain = false;
+                    sub.solution_count = 0;
+                    sub.first_pieces.clear();
+                    sub.first_edges.clear();
+                    sub.best_pieces.clear();
+                    sub.best_edges.clear();
+                    if sub.propagate().is_ok() {
+                        let finished = sub.solve_sat();
+                        if !finished {
+                            return;
+                        }
+                        let mut add_if_new = |edges: Vec<EdgeState>, pieces: Vec<Piece>| {
+                            if self.halted() {
+                                return;
+                            }
+                            if self.solution_count >= 1 && self.first_edges == edges {
+                                return;
+                            }
+                            let snap = self.snapshot();
+                            self.edges = edges;
+                            self.save_solution(pieces);
+                            self.restore(snap);
+                        };
+                        if sub.solution_count >= 1 {
+                            add_if_new(sub.first_edges, sub.first_pieces);
+                        }
+                        if sub.solution_count >= 2 {
+                            add_if_new(sub.best_edges, sub.best_pieces);
+                        }
+                    }
+                    continue;
                 }
             }
         }

@@ -1,6 +1,6 @@
 use super::Solver;
 use crate::polyomino::{self, canonical, Rotation};
-use crate::types::Shape;
+use crate::types::{CellClue, Shape};
 use std::collections::{BTreeSet, HashSet};
 
 /// Precomputed shape bank data for piece-based search.
@@ -44,6 +44,53 @@ impl Solver {
         if bank_max > 0 {
             lo = lo.max(bank_min);
             hi = hi.min(bank_max);
+        }
+        if r.non_boxy {
+            lo = lo.max(3);
+        }
+        if r.match_all {
+            let nc = self.grid.num_cells();
+            for cl in &self.puzzle.cell_clues {
+                if let CellClue::Compass { cell, compass } = cl {
+                    if !self.grid.cell_exists[*cell] {
+                        continue;
+                    }
+                    let (ar, ac) = self.grid.cell_pos(*cell);
+                    let (mut an, mut as_, mut asr, mut aw, mut ae, mut asc) = (0, 0, 0, 0, 0, 0);
+                    for u in 0..nc {
+                        if u == *cell || !self.grid.cell_exists[u] {
+                            continue;
+                        }
+                        let (row, col) = self.grid.cell_pos(u);
+                        if row < ar {
+                            an += 1;
+                        } else if row > ar {
+                            as_ += 1;
+                        } else {
+                            asr += 1;
+                        }
+                        if col < ac {
+                            aw += 1;
+                        } else if col > ac {
+                            ae += 1;
+                        } else {
+                            asc += 1;
+                        }
+                    }
+                    let hi_ns = 1
+                        + asr
+                        + compass.n.map_or(an, |v| v.min(an))
+                        + compass.s.map_or(as_, |v| v.min(as_));
+                    let hi_we = 1
+                        + asc
+                        + compass.w.map_or(aw, |v| v.min(aw))
+                        + compass.e.map_or(ae, |v| v.min(ae));
+                    hi = hi.min(hi_ns).min(hi_we);
+                    for (x, y) in [(compass.n, compass.s), (compass.w, compass.e)] {
+                        lo = lo.max(x.unwrap_or(0) + y.unwrap_or(0) + 1);
+                    }
+                }
+            }
         }
         self.eff_min_area = lo;
         self.eff_max_area = hi;

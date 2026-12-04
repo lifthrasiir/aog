@@ -9,8 +9,8 @@ use super::Solver;
 use crate::polyomino::{self, Rotation};
 use crate::types::*;
 
-/// Enumeration nodes allowed before giving up (only while nothing is found).
-const VISIT_BUDGET: usize = 5_000_000;
+/// Enumeration nodes allowed before giving up.
+const VISIT_BUDGET: usize = 500_000;
 
 struct Tiler {
     /// Placements of the shape as offsets from its first cell in reading order.
@@ -46,7 +46,7 @@ impl Solver {
             &blocked,
             &mut |cur| {
                 visits += 1;
-                if visits > VISIT_BUDGET && self.solution_count == 0 {
+                if visits > VISIT_BUDGET {
                     gave_up = true;
                 }
                 if gave_up || self.halted() || !self.rose_cells_distinct(cur) {
