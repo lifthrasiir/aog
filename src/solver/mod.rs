@@ -385,6 +385,19 @@ impl Solver {
             }
         }
 
+        // Exactly two pieces with a Gemini edge means both pieces have the same shape.
+        if self.prop.exact_piece_count == Some(2)
+            && !self.puzzle.rules.match_all
+            && self
+                .puzzle
+                .edge_clues
+                .iter()
+                .any(|cl| matches!(cl.kind, EdgeClueKind::Gemini))
+        {
+            tracing::info!("exact 2 pieces + gemini edge: deduced match rule");
+            self.puzzle.rules.match_all = true;
+        }
+
         // Set pre-cut edges for missing cells
         for e in 0..self.grid.num_edges() {
             let (c1, c2) = self.grid.edge_cells(e);

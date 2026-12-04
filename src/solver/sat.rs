@@ -13,7 +13,7 @@ use crate::polyomino;
 use crate::types::*;
 
 /// Lets CaDiCaL stop when the solver is told to.
-pub(super) struct StopFlag(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+pub(super) struct StopFlag(pub(super) Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
 
 impl cadical::Callbacks for StopFlag {
     fn terminate(&mut self) -> bool {

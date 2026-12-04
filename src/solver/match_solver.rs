@@ -155,15 +155,13 @@ impl Solver {
                         self.try_single_shape(shape);
                     }
                 } else {
-                    // Coupled rigid-motion DFS for 2-piece match with rose anchors
-                    if rose_count == 2 {
-                        tracing::info!(area, "match: coupled rigid-motion DFS (2 pieces)");
+                    // Coupled rigid-motion SAT solver for any 2-piece match puzzle.
+                    if num_pieces == 2 {
+                        tracing::info!(area, "match: coupled rigid-motion solver (2 pieces)");
                         self.solve_match_2piece_coupled();
-                        if self.solution_count > 0 {
-                            return;
-                        }
+                        continue;
                     }
-                    if rose_count != 2 && self.solve_match_anchored(area) {
+                    if self.solve_match_anchored(area) {
                         continue;
                     }
                     // Fallback: edge search with tightened bounds

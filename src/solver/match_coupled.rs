@@ -94,226 +94,597 @@ impl Solver {
     }
 
     pub(crate) fn solve_match_2piece_coupled(&mut self) {
-        let rose_cells: Vec<CellId> = self
-            .puzzle
-            .cell_clues
-            .iter()
-            .filter_map(|cl| {
-                if let CellClue::Rose { cell, .. } = cl {
-                    Some(*cell)
-                } else {
-                    None
+        const TRUE_LIT: i32 = i32::MAX;
+        const FALSE_LIT: i32 = i32::MIN;
+        #[inline]
+        fn neg(l: i32) -> i32 {
+            if l == TRUE_LIT {
+                FALSE_LIT
+            } else if l == FALSE_LIT {
+                TRUE_LIT
+            } else {
+                -l
+            }
+        }
+        fn add_clause(
+            solver: &mut cadical::Solver<super::sat::StopFlag>,
+            unsat: &mut bool,
+            lits: &[i32],
+        ) {
+            if *unsat {
+                return;
+            }
+            let mut out = Vec::with_capacity(lits.len());
+            for &l in lits {
+                if l == TRUE_LIT {
+                    return;
                 }
-            })
-            .collect();
+                if l != FALSE_LIT {
+                    out.push(l);
+                }
+            }
+            if out.is_empty() {
+                *unsat = true;
+            } else {
+                solver.add_clause(out);
+            }
+        }
 
-        if rose_cells.len() != 2 {
+        if !self.total_cells.is_multiple_of(2) || self.total_cells < 2 {
             return;
         }
-        if !self.total_cells.is_multiple_of(2) {
-            return;
-        }
-
-        let anchor1 = rose_cells[0];
-        let anchor2 = rose_cells[1];
         let target = self.total_cells / 2;
+
+        // Incompatible rules for 2 congruent pieces.
+        if self.puzzle.rules.mismatch
+            || self.puzzle.rules.size_separation
+            || self.puzzle.rules.mingle_shape
+            || self.puzzle.edge_clues.iter().any(|cl| match cl.kind {
+                EdgeClueKind::Delta | EdgeClueKind::Inequality { .. } => true,
+                EdgeClueKind::Diff { value } => value > 0,
+                EdgeClueKind::Gemini => false,
+            })
+            || self.puzzle.vertex_clues.iter().any(|cl| cl.value > 2)
+        {
+            return;
+        }
+
+        let n = self.grid.num_cells();
+        let existing_cells: Vec<CellId> = (0..n).filter(|&c| self.grid.cell_exists[c]).collect();
+        if existing_cells.iter().any(|&c| !self.cell_fits_area(c, target)) {
+            return;
+        }
+
+        // Rose symbol pairs: every symbol present must appear exactly twice.
+        let mut rose_pairs: Vec<(CellId, CellId)> = Vec::new();
+        for s in 0..8u8 {
+            if self.rose_bits_all >> s & 1 == 0 {
+                continue;
+            }
+            let cs: Vec<CellId> = existing_cells
+                .iter()
+                .copied()
+                .filter(|&c| self.cell_rose_sym[c] == s)
+                .collect();
+            if cs.len() != 2 {
+                return;
+            }
+            rose_pairs.push((cs[0], cs[1]));
+        }
+
+        // Solitude: exactly 2 clue cells, one in each piece.
+        let solitude_pair = if self.puzzle.rules.solitude {
+            let cs: Vec<CellId> = existing_cells
+                .iter()
+                .copied()
+                .filter(|&c| self.has_any_clue[c])
+                .collect();
+            if cs.len() != 2 {
+                return;
+            }
+            Some((cs[0], cs[1]))
+        } else {
+            None
+        };
+
+        // Pick anchor1 fixed to P1 (symmetry breaking between P1 and P2).
+        let anchor1 = if let Some(&(r1, _)) = rose_pairs.first() {
+            r1
+        } else if let Some((c1, _)) = solitude_pair {
+            c1
+        } else {
+            existing_cells[0]
+        };
 
         let (a1r, a1c) = self.grid.cell_pos(anchor1);
         let (a1r, a1c) = (a1r as i32, a1c as i32);
 
-        let n = self.grid.num_cells();
-        let existing_cells: Vec<CellId> = (0..n).filter(|&c| self.grid.cell_exists[c]).collect();
-
-        let mut pos_to_cell: HashMap<(i32, i32), CellId> = HashMap::new();
+        let mut pos_to_cell: HashMap<(i32, i32), CellId> = HashMap::with_capacity(existing_cells.len());
         for &cell in &existing_cells {
             let (r, c) = self.grid.cell_pos(cell);
             pos_to_cell.insert((r as i32, c as i32), cell);
         }
 
         let adj = self.build_adjacency();
-        let mut total_nodes: u64 = 0;
+        let ne = self.grid.num_edges();
+        let real_edges: Vec<(EdgeId, CellId, CellId)> = (0..ne)
+            .filter_map(|e| {
+                let (a, b) = self.grid.edge_cells(e);
+                (self.grid.cell_exists[a] && self.grid.cell_exists[b]).then_some((e, a, b))
+            })
+            .collect();
+        let need_edge_vars = self.puzzle.rules.bricky
+            || self.puzzle.rules.loopy
+            || self
+                .puzzle
+                .cell_clues
+                .iter()
+                .any(|c| matches!(c, CellClue::Palisade { .. }));
+
+        let mut transforms_solved = 0usize;
 
         for rot in 0..4usize {
             for flip in [false, true] {
                 let (sa_r, sa_c) = Self::apply_sigma(rot, flip, a1r, a1c);
 
                 for &dst in &existing_cells {
+                    if self.halted() {
+                        return;
+                    }
                     if dst == anchor1 {
                         continue;
                     }
+                    let (dr_, dc_) = self.grid.cell_pos(dst);
+                    let (dr, dc) = (dr_ as i32 - sa_r, dc_ as i32 - sa_c);
 
-                    let Some((fwd, mut in_p1, mut in_p2, init_size)) = self
-                        .try_init_coupled_partition(
-                            rot,
-                            flip,
-                            dst,
-                            sa_r,
-                            sa_c,
-                            anchor1,
-                            anchor2,
-                            target,
-                            &pos_to_cell,
-                            &existing_cells,
-                            n,
-                        )
-                    else {
+                    let mut fwd: Vec<Option<CellId>> = vec![None; n];
+                    let mut bwd: Vec<Option<CellId>> = vec![None; n];
+                    let mut fixed_pt = false;
+                    for &cell in &existing_cells {
+                        let (r, c) = self.grid.cell_pos(cell);
+                        let (nr, nc) = Self::apply_sigma(rot, flip, r as i32, c as i32);
+                        if let Some(&mapped) = pos_to_cell.get(&(nr + dr, nc + dc)) {
+                            if mapped == cell {
+                                fixed_pt = true;
+                                break;
+                            }
+                            fwd[cell] = Some(mapped);
+                            bwd[mapped] = Some(cell);
+                        }
+                    }
+                    if fixed_pt {
                         continue;
-                    };
+                    }
 
-                    let remaining = target - init_size;
-                    if remaining == 0 {
-                        // piece1 already complete — verify connectivity + coverage
-                        let all_covered = existing_cells.iter().all(|&c| in_p1[c] || in_p2[c]);
-                        if all_covered && Self::is_connected_set(&adj, &in_p1, &existing_cells) {
+                    // Decompose functional graph c -> fwd[c] into paths and cycles.
+                    // Every path and every cycle must have even length.
+                    let mut cell_lit = vec![0i32; n];
+                    let mut bad = false;
+                    for &cell in &existing_cells {
+                        if bwd[cell].is_none() {
+                            if fwd[cell].is_none() {
+                                bad = true;
+                                break;
+                            }
+                            let mut cur = Some(cell);
+                            let mut parity = 0usize;
+                            while let Some(u) = cur {
+                                cell_lit[u] = if parity % 2 == 0 { TRUE_LIT } else { FALSE_LIT };
+                                parity += 1;
+                                cur = fwd[u];
+                            }
+                            if parity % 2 != 0 {
+                                bad = true;
+                                break;
+                            }
+                        }
+                    }
+                    if bad {
+                        continue;
+                    }
+
+                    let mut num_cycles = 0i32;
+                    for &cell in &existing_cells {
+                        if cell_lit[cell] != 0 {
+                            continue;
+                        }
+                        num_cycles += 1;
+                        let v = num_cycles;
+                        let mut cur = cell;
+                        let mut parity = 0usize;
+                        loop {
+                            cell_lit[cur] = if parity % 2 == 0 { v } else { -v };
+                            parity += 1;
+                            cur = fwd[cur].unwrap();
+                            if cur == cell {
+                                break;
+                            }
+                        }
+                        if parity % 2 != 0 {
+                            bad = true;
+                            break;
+                        }
+                    }
+                    if bad || cell_lit[anchor1] == FALSE_LIT {
+                        continue;
+                    }
+
+                    // Quick static check on rose pairs, solitude, and decided edges.
+                    if rose_pairs
+                        .iter()
+                        .any(|&(a, b)| cell_lit[a] == cell_lit[b])
+                    {
+                        continue;
+                    }
+                    if let Some((a, b)) = solitude_pair {
+                        if cell_lit[a] == cell_lit[b] {
+                            continue;
+                        }
+                    }
+                    let edge_bad = real_edges.iter().any(|&(e, a, b)| match self.edges[e] {
+                        EdgeState::Cut => cell_lit[a] == cell_lit[b],
+                        EdgeState::Uncut => cell_lit[a] == neg(cell_lit[b]),
+                        EdgeState::Unknown => false,
+                    });
+                    if edge_bad {
+                        continue;
+                    }
+
+                    if num_cycles == 0 {
+                        let in_p1: Vec<bool> = (0..n)
+                            .map(|c| self.grid.cell_exists[c] && cell_lit[c] == TRUE_LIT)
+                            .collect();
+                        let in_p2: Vec<bool> = (0..n)
+                            .map(|c| self.grid.cell_exists[c] && cell_lit[c] == FALSE_LIT)
+                            .collect();
+                        if Self::is_connected_set(&adj, &in_p1, &existing_cells)
+                            && Self::is_connected_set(&adj, &in_p2, &existing_cells)
+                        {
                             let p1: Vec<CellId> = existing_cells
                                 .iter()
-                                .filter(|&&c| in_p1[c])
                                 .copied()
+                                .filter(|&c| in_p1[c])
                                 .collect();
                             let p2: Vec<CellId> = existing_cells
                                 .iter()
-                                .filter(|&&c| in_p2[c])
                                 .copied()
+                                .filter(|&c| in_p2[c])
                                 .collect();
                             self.record_bipartite_solution(&p1, &p2);
-                            if self.halted() {
-                                return;
-                            }
                         }
                         continue;
                     }
 
-                    tracing::info!(rot, flip, remaining, "coupled: starting DFS");
+                    transforms_solved += 1;
+                    let mut solver = cadical::Solver::<super::sat::StopFlag>::new();
+                    solver.set_callbacks(Some(super::sat::StopFlag(self.stop.clone())));
+                    let mut unsat = false;
+                    let mut top = num_cycles;
 
-                    self.node_count = 0;
-                    self.coupled_dfs_v2(
-                        &adj,
-                        &fwd,
-                        &existing_cells,
-                        &mut in_p1,
-                        &mut in_p2,
-                        init_size,
-                        target,
-                    );
-                    total_nodes += self.node_count;
-                    if self.solution_count > 0 {
-                        tracing::info!(solutions = self.solution_count, nodes = self.node_count, "coupled: DFS found solution(s)");
+                    // anchor1 in P1.
+                    add_clause(&mut solver, &mut unsat, &[cell_lit[anchor1]]);
+
+                    // Rose pairs and solitude pair must be in opposite pieces.
+                    for &(a, b) in rose_pairs.iter().chain(solitude_pair.iter()) {
+                        let (la, lb) = (cell_lit[a], cell_lit[b]);
+                        add_clause(&mut solver, &mut unsat, &[la, lb]);
+                        add_clause(&mut solver, &mut unsat, &[neg(la), neg(lb)]);
                     }
 
-                    if self.halted() {
-                        return;
+                    // Decided edges.
+                    for &(e, a, b) in &real_edges {
+                        let (la, lb) = (cell_lit[a], cell_lit[b]);
+                        match self.edges[e] {
+                            EdgeState::Cut => {
+                                add_clause(&mut solver, &mut unsat, &[la, lb]);
+                                add_clause(&mut solver, &mut unsat, &[neg(la), neg(lb)]);
+                            }
+                            EdgeState::Uncut => {
+                                add_clause(&mut solver, &mut unsat, &[neg(la), lb]);
+                                add_clause(&mut solver, &mut unsat, &[la, neg(lb)]);
+                            }
+                            EdgeState::Unknown => {}
+                        }
+                    }
+
+                    // Watchtower clues (only values 1 and 2 possible for 2 pieces).
+                    for clue in &self.puzzle.vertex_clues {
+                        let (vi, vj) = self.grid.vertex_pos(clue.vertex);
+                        let cs: Vec<CellId> = self
+                            .grid
+                            .vertex_cells(vi, vj)
+                            .into_iter()
+                            .flatten()
+                            .filter(|&c| self.grid.cell_exists[c])
+                            .collect();
+                        if clue.value == 1 {
+                            for w in cs.windows(2) {
+                                let (la, lb) = (cell_lit[w[0]], cell_lit[w[1]]);
+                                add_clause(&mut solver, &mut unsat, &[neg(la), lb]);
+                                add_clause(&mut solver, &mut unsat, &[la, neg(lb)]);
+                            }
+                        } else if clue.value == 2 {
+                            let lits_p1: Vec<i32> = cs.iter().map(|&c| cell_lit[c]).collect();
+                            let lits_p2: Vec<i32> = cs.iter().map(|&c| neg(cell_lit[c])).collect();
+                            add_clause(&mut solver, &mut unsat, &lits_p1);
+                            add_clause(&mut solver, &mut unsat, &lits_p2);
+                        }
+                    }
+
+                    // Edge cut variables for palisade / bricky / loopy.
+                    if need_edge_vars && !unsat {
+                        let mut edge_lit = vec![0i32; ne];
+                        for &(e, a, b) in &real_edges {
+                            let (la, lb) = (cell_lit[a], cell_lit[b]);
+                            if la == lb {
+                                edge_lit[e] = FALSE_LIT;
+                            } else if la == neg(lb) {
+                                edge_lit[e] = TRUE_LIT;
+                            } else if la == TRUE_LIT {
+                                edge_lit[e] = neg(lb);
+                            } else if la == FALSE_LIT {
+                                edge_lit[e] = lb;
+                            } else if lb == TRUE_LIT {
+                                edge_lit[e] = neg(la);
+                            } else if lb == FALSE_LIT {
+                                edge_lit[e] = la;
+                            } else {
+                                top += 1;
+                                let ev = top;
+                                edge_lit[e] = ev;
+                                add_clause(&mut solver, &mut unsat, &[-ev, la, lb]);
+                                add_clause(&mut solver, &mut unsat, &[-ev, neg(la), neg(lb)]);
+                                add_clause(&mut solver, &mut unsat, &[ev, neg(la), lb]);
+                                add_clause(&mut solver, &mut unsat, &[ev, la, neg(lb)]);
+                            }
+                        }
+
+                        // Palisades.
+                        for clue in &self.puzzle.cell_clues {
+                            let CellClue::Palisade { cell, kind } = clue else {
+                                continue;
+                            };
+                            let mut fixed = 0u8;
+                            let mut vars: Vec<(usize, i32)> = Vec::new();
+                            for (pos, e) in self
+                                .grid
+                                .cell_edges(*cell)
+                                .into_array()
+                                .into_iter()
+                                .enumerate()
+                            {
+                                match e {
+                                    Some(e) if edge_lit[e] != 0 => {
+                                        if edge_lit[e] == TRUE_LIT {
+                                            fixed |= 1 << pos;
+                                        } else if edge_lit[e] != FALSE_LIT {
+                                            vars.push((pos, edge_lit[e]));
+                                        }
+                                    }
+                                    _ => fixed |= 1 << pos,
+                                }
+                            }
+                            let kind = *kind;
+                            for assign in 0u32..(1 << vars.len()) {
+                                let mut mask = fixed;
+                                for (i, &(pos, _)) in vars.iter().enumerate() {
+                                    if assign >> i & 1 != 0 {
+                                        mask |= 1 << pos;
+                                    }
+                                }
+                                let ok = (0..4).any(|rot| {
+                                    let (count, must) = kind.pattern_at_rotation(rot);
+                                    mask.count_ones() as usize == count && mask & must == must
+                                });
+                                if !ok {
+                                    let clause: Vec<i32> = vars
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &(_, l))| {
+                                            if assign >> i & 1 != 0 {
+                                                neg(l)
+                                            } else {
+                                                l
+                                            }
+                                        })
+                                        .collect();
+                                    add_clause(&mut solver, &mut unsat, &clause);
+                                }
+                            }
+                        }
+
+                        // Bricky and loopy at vertices.
+                        if self.puzzle.rules.bricky || self.puzzle.rules.loopy {
+                            let (bricky, loopy) =
+                                (self.puzzle.rules.bricky, self.puzzle.rules.loopy);
+                            let exists =
+                                |c: Option<CellId>| c.is_some_and(|c| self.grid.cell_exists[c]);
+                            for i in 0..=self.grid.rows {
+                                for j in 0..=self.grid.cols {
+                                    let [nw, ne_, sw, se] = self.grid.vertex_cells(i, j);
+                                    let mut fixed = 0u8;
+                                    let mut vars: Vec<(usize, i32)> = Vec::new();
+                                    for (pos, (a, b)) in [(nw, ne_), (sw, se), (nw, sw), (ne_, se)]
+                                        .into_iter()
+                                        .enumerate()
+                                    {
+                                        match (exists(a), exists(b)) {
+                                            (true, true) => {
+                                                let e = self
+                                                    .grid
+                                                    .edge_between(a.unwrap(), b.unwrap())
+                                                    .unwrap();
+                                                if edge_lit[e] == TRUE_LIT {
+                                                    fixed |= 1 << pos;
+                                                } else if edge_lit[e] != FALSE_LIT {
+                                                    vars.push((pos, edge_lit[e]));
+                                                }
+                                            }
+                                            (false, false) => {}
+                                            _ => fixed |= 1 << pos,
+                                        }
+                                    }
+                                    for assign in 0u32..(1 << vars.len()) {
+                                        let mut mask = fixed;
+                                        for (k, &(pos, _)) in vars.iter().enumerate() {
+                                            if assign >> k & 1 != 0 {
+                                                mask |= 1 << pos;
+                                            }
+                                        }
+                                        let cnt = mask.count_ones();
+                                        let ok =
+                                            cnt != 1 && !(bricky && cnt == 4) && !(loopy && cnt == 3);
+                                        if !ok {
+                                            let clause: Vec<i32> = vars
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(k, &(_, l))| {
+                                                    if assign >> k & 1 != 0 {
+                                                        neg(l)
+                                                    } else {
+                                                        l
+                                                    }
+                                                })
+                                                .collect();
+                                            add_clause(&mut solver, &mut unsat, &clause);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if unsat {
+                        continue;
+                    }
+
+                    // Lazy connectivity loop.
+                    let mut in_p1 = vec![false; n];
+                    let mut seen = vec![false; n];
+                    loop {
+                        if self.halted() {
+                            return;
+                        }
+                        match solver.solve() {
+                            Some(true) => {}
+                            Some(false) | None => break,
+                        }
+                        let cycle_vals: Vec<bool> = (1..=num_cycles)
+                            .map(|v| solver.value(v) == Some(true))
+                            .collect();
+                        for &c in &existing_cells {
+                            let l = cell_lit[c];
+                            in_p1[c] = if l == TRUE_LIT {
+                                true
+                            } else if l == FALSE_LIT {
+                                false
+                            } else if l > 0 {
+                                cycle_vals[(l - 1) as usize]
+                            } else {
+                                !cycle_vals[(-l - 1) as usize]
+                            };
+                        }
+
+                        // Check connectivity of P1 (side=true) and P2 (side=false).
+                        let mut disconnected = false;
+                        for side in [true, false] {
+                            seen.fill(false);
+                            let mut comps: Vec<Vec<CellId>> = Vec::new();
+                            for &s in &existing_cells {
+                                if in_p1[s] != side || seen[s] {
+                                    continue;
+                                }
+                                seen[s] = true;
+                                let mut list = vec![s];
+                                let mut idx = 0;
+                                while idx < list.len() {
+                                    let u = list[idx];
+                                    idx += 1;
+                                    for &o in &adj[u] {
+                                        if in_p1[o] == side && !seen[o] {
+                                            seen[o] = true;
+                                            list.push(o);
+                                        }
+                                    }
+                                }
+                                comps.push(list);
+                            }
+                            if comps.len() <= 1 {
+                                continue;
+                            }
+                            disconnected = true;
+                            let side_lit = |c: CellId| -> i32 {
+                                if side {
+                                    cell_lit[c]
+                                } else {
+                                    neg(cell_lit[c])
+                                }
+                            };
+                            let rim = |cells: &[CellId]| -> Vec<i32> {
+                                let mut lits: Vec<i32> = cells
+                                    .iter()
+                                    .flat_map(|&c| adj[c].iter().copied())
+                                    .filter(|&o| in_p1[o] != side)
+                                    .map(side_lit)
+                                    .collect();
+                                lits.sort_unstable();
+                                lits.dedup();
+                                lits
+                            };
+                            let home = &comps[0];
+                            let u = home[0];
+                            let home_rim = rim(home);
+                            for comp in &comps[1..] {
+                                let v = comp[0];
+                                let own_rim = rim(comp);
+                                for r in [&own_rim, &home_rim] {
+                                    let mut clause = Vec::with_capacity(r.len() + 2);
+                                    clause.push(neg(side_lit(u)));
+                                    clause.push(neg(side_lit(v)));
+                                    clause.extend_from_slice(r);
+                                    add_clause(&mut solver, &mut unsat, &clause);
+                                }
+                            }
+                        }
+                        if unsat {
+                            break;
+                        }
+                        if disconnected {
+                            continue;
+                        }
+
+                        // Both pieces are connected! Validate and record.
+                        let p1: Vec<CellId> = existing_cells
+                            .iter()
+                            .copied()
+                            .filter(|&c| in_p1[c])
+                            .collect();
+                        let p2: Vec<CellId> = existing_cells
+                            .iter()
+                            .copied()
+                            .filter(|&c| !in_p1[c])
+                            .collect();
+                        self.record_bipartite_solution(&p1, &p2);
+                        if self.halted() {
+                            return;
+                        }
+
+                        // Exclude this cycle assignment to look for another solution.
+                        let block: Vec<i32> = (1..=num_cycles)
+                            .map(|v| {
+                                if cycle_vals[(v - 1) as usize] {
+                                    -v
+                                } else {
+                                    v
+                                }
+                            })
+                            .collect();
+                        solver.add_clause(block);
                     }
                 }
             }
         }
-        tracing::info!(total_nodes, "coupled: DFS complete");
-    }
-
-    /// Attempt to build initial piece assignments for a given rotation/flip/target cell.
-    /// Returns `Some((fwd, in_p1, in_p2, init_size))` on success, `None` if invalid
-    /// (e.g. transform maps can't be built, or forced cells exceed target size).
-    /// `fwd` is the forward transform map T, needed by the DFS.
-    #[allow(clippy::too_many_arguments)]
-    fn try_init_coupled_partition(
-        &self,
-        rot: usize,
-        flip: bool,
-        dst: CellId,
-        sa_r: i32,
-        sa_c: i32,
-        anchor1: CellId,
-        anchor2: CellId,
-        target: usize,
-        pos_to_cell: &HashMap<(i32, i32), CellId>,
-        existing_cells: &[CellId],
-        n: usize,
-    ) -> Option<(Vec<Option<CellId>>, Vec<bool>, Vec<bool>, usize)> {
-        let (dr, dc) = {
-            let (dr_, dc_) = self.grid.cell_pos(dst);
-            (dr_ as i32 - sa_r, dc_ as i32 - sa_c)
-        };
-
-        // Build forward (T) and backward (T⁻¹) maps
-        let mut fwd: Vec<Option<CellId>> = vec![None; n];
-        let mut bwd: Vec<Option<CellId>> = vec![None; n];
-        for &cell in existing_cells {
-            let (r, c) = self.grid.cell_pos(cell);
-            let (nr, nc) = Self::apply_sigma(rot, flip, r as i32, c as i32);
-            if let Some(&mapped) = pos_to_cell.get(&(nr + dr, nc + dc)) {
-                if mapped == cell {
-                    return None; // T(cell) = cell would create a fixed point
-                }
-                fwd[cell] = Some(mapped);
-                bwd[mapped] = Some(cell);
-            }
-        }
-
-        // Classify cells: count forced-into-p1 (not in image) and forced-into-p2 (not in domain)
-        let mut forced_p1 = 0usize;
-        let mut forced_p2 = 0usize;
-        for &cell in existing_cells {
-            let in_img = bwd[cell].is_some();
-            let in_dom = fwd[cell].is_some();
-            if !in_img && !in_dom {
-                return None; // cell unreachable by either piece
-            }
-            if !in_img {
-                forced_p1 += 1;
-            }
-            if !in_dom {
-                forced_p2 += 1;
-            }
-        }
-        if forced_p1 > target || forced_p2 > target {
-            return None;
-        }
-
-        // A1 must have T(A1) defined; T⁻¹(A2) must exist and have T defined
-        if fwd[anchor1].is_none() {
-            return None;
-        }
-        let a2_pre = bwd[anchor2]?;
-        if fwd[a2_pre].is_none() {
-            return None;
-        }
-
-        // Build initial piece assignments
-        let mut in_p1 = vec![false; n];
-        let mut in_p2 = vec![false; n];
-
-        for &cell in existing_cells {
-            if bwd[cell].is_none() {
-                in_p1[cell] = true; // forced into piece1 (not in image of T)
-            }
-            if fwd[cell].is_none() {
-                in_p2[cell] = true; // forced into piece2 (not in domain of T)
-            }
-        }
-        in_p1[anchor1] = true;
-        in_p1[a2_pre] = true;
-        // Preimages of forced_p2 cells must also be in piece1
-        for &cell in existing_cells {
-            if fwd[cell].is_none() {
-                if let Some(pre) = bwd[cell] {
-                    in_p1[pre] = true;
-                }
-            }
-        }
-
-        let init_size = in_p1.iter().filter(|&&x| x).count();
-        if init_size > target {
-            return None;
-        }
-        // Add T-images of piece1 to piece2
-        for &cell in existing_cells {
-            if in_p1[cell] {
-                if let Some(tc) = fwd[cell] {
-                    in_p2[tc] = true;
-                }
-            }
-        }
-
-        Some((fwd, in_p1, in_p2, init_size))
+        tracing::info!(transforms_solved, "coupled: 2-piece solver complete");
     }
 
     pub(crate) fn is_connected_set(
@@ -344,99 +715,6 @@ impl Solver {
             }
         }
         cnt == existing_cells.iter().filter(|&&c| in_set[c]).count()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn coupled_dfs_v2(
-        &mut self,
-        adj: &[Vec<CellId>],
-        fwd: &[Option<CellId>],
-        existing_cells: &[CellId],
-        in_p1: &mut [bool],
-        in_p2: &mut [bool],
-        size: usize,
-        target: usize,
-    ) {
-        self.node_count += 1;
-        if self.halted() {
-            return;
-        }
-
-        if size == target {
-            // piece1 ∪ piece2 = all cells guaranteed by sizes + disjointness
-            // Check piece1 connectivity before recording
-            if !Self::is_connected_set(adj, in_p1, existing_cells) {
-                return;
-            }
-            let p1: Vec<CellId> = existing_cells
-                .iter()
-                .filter(|&&c| in_p1[c])
-                .copied()
-                .collect();
-            let p2: Vec<CellId> = existing_cells
-                .iter()
-                .filter(|&&c| in_p2[c])
-                .copied()
-                .collect();
-            self.record_bipartite_solution(&p1, &p2);
-            return;
-        }
-
-        // Reachability pruning: count reachable unassigned cells from piece1 frontier
-        {
-            let remaining = target - size;
-            let mut vis = vec![false; in_p1.len()];
-            let mut q = VecDeque::new();
-            for &c in existing_cells {
-                if in_p1[c] {
-                    vis[c] = true;
-                    for &nb in &adj[c] {
-                        if !vis[nb] && !in_p1[nb] && !in_p2[nb] && fwd[nb].is_some() {
-                            vis[nb] = true;
-                            q.push_back(nb);
-                        }
-                    }
-                }
-            }
-            let mut reachable = 0usize;
-            while let Some(c) = q.pop_front() {
-                reachable += 1;
-                for &nb in &adj[c] {
-                    if !vis[nb] && !in_p1[nb] && !in_p2[nb] {
-                        vis[nb] = true;
-                        if fwd[nb].is_some() {
-                            q.push_back(nb);
-                        }
-                    }
-                }
-            }
-            if reachable < remaining {
-                return;
-            }
-        }
-
-        for &c in existing_cells {
-            if self.halted() {
-                return;
-            }
-            if in_p1[c] || in_p2[c] {
-                continue;
-            }
-            // c must be frontier (adjacent to piece1)
-            if !adj[c].iter().any(|&nb| in_p1[nb]) {
-                continue;
-            }
-            let tc = match fwd[c] {
-                Some(tc) if !in_p1[tc] && !in_p2[tc] => tc,
-                _ => continue,
-            };
-
-            in_p1[c] = true;
-            in_p2[tc] = true;
-            self.coupled_dfs_v2(adj, fwd, existing_cells, in_p1, in_p2, size + 1, target);
-            in_p1[c] = false;
-            in_p2[tc] = false;
-        }
     }
 }
 
