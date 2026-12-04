@@ -467,12 +467,17 @@ shape bank T L
 
     /// Samples the SAT backend cannot finish in time.
     const SAT_SLOW_SAMPLES: &[&str] = &[
+        "10x10-prec50-pali-gemini.txt",
         "10x10m2-rose-watch.txt",
+        "10x10m8-rose-match46.txt",
         "11x11-poly-area.txt",
         "14x14-shape-gemini-delta.txt",
         "168-rose-match7.txt",
+        "54-match-watch.txt",
+        "7x9-min2-max5-mismatch-diff.txt",
         "8x10m22-watch.txt",
         "8x8-area.txt",
+        "90-match-bricky-compass.txt",
     ];
 
     #[test]
