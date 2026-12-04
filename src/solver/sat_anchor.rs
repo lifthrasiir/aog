@@ -88,9 +88,9 @@ impl Sat {
         out
     }
 
-    /// Add a clause of "count >= x" facts: (counter, x, positive).
-    fn count_clause(&mut self, terms: &[(&[i32], isize, bool)]) {
-        let mut clause = Vec::new();
+    /// Add a clause of "count >= x" facts: (counter, x, positive), with optional guard literals.
+    fn count_clause_guarded(&mut self, guards: &[i32], terms: &[(&[i32], isize, bool)]) {
+        let mut clause = guards.to_vec();
         for &(out, x, pos) in terms {
             // count >= x is true for x <= 1 (pieces are never empty) and
             // false past the counter, which is capped by the area bound.
@@ -118,16 +118,22 @@ impl Sat {
 /// the lazy checks.
 const LOOSE_AREA: usize = 16;
 
+/// Cap for unary counters on unbounded edge-clue anchors (Diff/Inequality/Gemini)
+/// so clauses stay lean while staying 100% sound for larger pieces.
+const EDGE_COUNTER_CAP: usize = 32;
+
 /// What an anchor's clue counts.
 struct AnchorSpec {
     cell: CellId,
+    /// All cells guaranteed to belong to this anchor's piece (always contains `cell`).
+    pinned: Vec<CellId>,
     /// One of the anchors every cell belongs to exactly one of.
     label: bool,
     lo: usize,
     hi: usize,
     /// `hi` comes from the anchor's own clue, not only the global bounds.
     hi_own: bool,
-    compass: Option<CompassData>,
+    compasses: Vec<(CellId, CompassData)>,
 }
 
 impl Solver {
@@ -147,51 +153,126 @@ impl Solver {
     }
 
     /// Anchors: first those whose pieces partition the grid (labels: every
-    /// clue cell under solitude, or the first rose symbol), then the other
-    /// cells with countable clues and the cells beside edge clues.
+    /// clue cell under solitude, the first rose symbol, or distinct area groups),
+    /// then the other cells with countable clues and the cells beside edge clues.
     fn sat_anchor_specs(&self) -> Vec<AnchorSpec> {
         let n = self.grid.num_cells();
-        let mut labels: Vec<CellId> = if self.puzzle.rules.solitude {
-            self.puzzle.cell_clues.iter().map(|cl| cl.cell()).collect()
+        let mut label_groups: Vec<(CellId, Vec<CellId>)> = Vec::new();
+        let mut pinned_in_labels = vec![false; n];
+        if self.puzzle.rules.solitude {
+            let mut cs: Vec<CellId> = self
+                .puzzle
+                .cell_clues
+                .iter()
+                .map(|cl| cl.cell())
+                .filter(|&c| self.grid.cell_exists[c])
+                .collect();
+            cs.sort_unstable();
+            cs.dedup();
+            for c in cs {
+                pinned_in_labels[c] = true;
+                label_groups.push((c, vec![c]));
+            }
         } else if self.rose_bits_all != 0 {
             let first = self.rose_bits_all.trailing_zeros() as u8;
-            (0..n).filter(|&c| self.cell_rose_sym[c] == first).collect()
-        } else {
-            Vec::new()
-        };
-        labels.retain(|&c| self.grid.cell_exists[c]);
-        labels.sort_unstable();
-        labels.dedup();
+            for c in 0..n {
+                if self.grid.cell_exists[c] && self.cell_rose_sym[c] == first {
+                    pinned_in_labels[c] = true;
+                    label_groups.push((c, vec![c]));
+                }
+            }
+        } else if self.prop.same_area_groups {
+            let mut by_val: std::collections::BTreeMap<usize, Vec<CellId>> =
+                std::collections::BTreeMap::new();
+            for cl in &self.puzzle.cell_clues {
+                if let CellClue::Area { cell, value } = cl {
+                    if self.grid.cell_exists[*cell] {
+                        by_val.entry(*value).or_default().push(*cell);
+                    }
+                }
+            }
+            for mut cs in by_val.into_values() {
+                cs.sort_unstable();
+                cs.dedup();
+                for &c in &cs {
+                    pinned_in_labels[c] = true;
+                }
+                label_groups.push((cs[0], cs));
+            }
+        }
+
+        let exclusive = !label_groups.is_empty();
+        // Area clues with value > total_cells / 2 must all belong to the exact same piece.
+        let mut majority_groups: std::collections::BTreeMap<usize, Vec<CellId>> =
+            std::collections::BTreeMap::new();
+        let mut in_majority = vec![false; n];
+        if !exclusive {
+            for cl in &self.puzzle.cell_clues {
+                if let CellClue::Area { cell, value } = cl {
+                    if self.grid.cell_exists[*cell]
+                        && !pinned_in_labels[*cell]
+                        && *value * 2 > self.total_cells
+                    {
+                        majority_groups.entry(*value).or_default().push(*cell);
+                        in_majority[*cell] = true;
+                    }
+                }
+            }
+        }
         let mut extra: Vec<CellId> = (0..n)
             .filter(|&c| {
-                self.cell_clues_indexed[c].iter().any(|&i| {
-                    matches!(
-                        self.puzzle.cell_clues[i],
-                        CellClue::Area { .. }
-                            | CellClue::Polyomino { .. }
-                            | CellClue::Compass { .. }
-                    )
-                })
+                !in_majority[c]
+                    && self.cell_clues_indexed[c].iter().any(|&i| {
+                        match &self.puzzle.cell_clues[i] {
+                            CellClue::Area { .. } | CellClue::Polyomino { .. } => true,
+                            CellClue::Compass { compass, .. } => {
+                                compass.n.is_some()
+                                    || compass.s.is_some()
+                                    || compass.e.is_some()
+                                    || compass.w.is_some()
+                            }
+                            _ => false,
+                        }
+                    })
             })
             .collect();
-        for clue in &self.puzzle.edge_clues {
-            // Inequalities pay for new anchors; the other relations only
-            // link anchors present anyway (new ones measured slower).
-            if !matches!(clue.kind, EdgeClueKind::Inequality { .. }) {
-                continue;
+        let gemini_count = self
+            .puzzle
+            .edge_clues
+            .iter()
+            .filter(|cl| matches!(cl.kind, EdgeClueKind::Gemini))
+            .count();
+        if !exclusive {
+            for clue in &self.puzzle.edge_clues {
+                // Inequalities and sparse Gemini edges pay for new anchors;
+                // dense Diff/Gemini relations only link anchors present anyway.
+                let add_ends = matches!(clue.kind, EdgeClueKind::Inequality { .. })
+                    || (matches!(clue.kind, EdgeClueKind::Gemini) && gemini_count <= 4);
+                if !add_ends {
+                    continue;
+                }
+                let (a, b) = self.grid.edge_cells(clue.edge);
+                extra.extend([a, b]);
             }
-            let (a, b) = self.grid.edge_cells(clue.edge);
-            extra.extend([a, b]);
         }
-        extra.retain(|c| self.grid.cell_exists[*c] && labels.binary_search(c).is_err());
+        extra.retain(|&c| self.grid.cell_exists[c] && !pinned_in_labels[c] && !in_majority[c]);
         extra.sort_unstable();
         extra.dedup();
-        let tagged = labels
+        let majority_tagged: Vec<(CellId, Vec<CellId>, bool)> = majority_groups
+            .into_values()
+            .map(|mut cs| {
+                cs.sort_unstable();
+                cs.dedup();
+                (cs[0], cs, false)
+            })
+            .collect();
+        let tagged = label_groups
             .into_iter()
-            .map(|c| (c, true))
-            .chain(extra.into_iter().map(|c| (c, false)));
-        tagged
-            .map(|(c, label)| {
+            .map(|(c, pinned)| (c, pinned, true))
+            .chain(majority_tagged)
+            .chain(extra.into_iter().map(|c| (c, vec![c], false)));
+        let mut specs: Vec<AnchorSpec> = tagged
+            .map(|(c, pinned, label)| {
                 let mut lo = self.eff_min_area.max(1);
                 let mut hi = self.eff_max_area.min(self.total_cells);
                 let area = self.required_area(c);
@@ -211,26 +292,143 @@ impl Solver {
                     for (x, y) in [(cp.n, cp.s), (cp.w, cp.e)] {
                         lo = lo.max(x.unwrap_or(0) + y.unwrap_or(0) + 1);
                     }
+                    // Upper bound from all existing cells in the clue's connected
+                    // non-Cut component.
+                    let (ar, ac) = self.grid.cell_pos(c);
+                    let (mut an, mut as_, mut asr, mut aw, mut ae, mut asc) = (0, 0, 0, 0, 0, 0);
+                    let mut vis = vec![false; n];
+                    let mut q = std::collections::VecDeque::from([c]);
+                    vis[c] = true;
+                    while let Some(u) = q.pop_front() {
+                        if u != c {
+                            let (r, col) = self.grid.cell_pos(u);
+                            if r < ar {
+                                an += 1;
+                            } else if r > ar {
+                                as_ += 1;
+                            } else {
+                                asr += 1;
+                            }
+                            if col < ac {
+                                aw += 1;
+                            } else if col > ac {
+                                ae += 1;
+                            } else {
+                                asc += 1;
+                            }
+                        }
+                        for o in self.sat_links(u) {
+                            if !vis[o] {
+                                vis[o] = true;
+                                q.push_back(o);
+                            }
+                        }
+                    }
+                    let hi_ns = 1
+                        + asr
+                        + cp.n.map_or(an, |v| v.min(an))
+                        + cp.s.map_or(as_, |v| v.min(as_));
+                    let hi_we = 1
+                        + asc
+                        + cp.w.map_or(aw, |v| v.min(aw))
+                        + cp.e.map_or(ae, |v| v.min(ae));
+                    hi = hi.min(hi_ns).min(hi_we);
                 }
                 AnchorSpec {
                     cell: c,
+                    pinned,
                     label,
                     lo,
                     hi,
                     hi_own: area.is_some(),
-                    compass,
+                    compasses: compass.into_iter().map(|cp| (c, cp)).collect(),
                 }
             })
-            .collect()
+            .collect();
+
+        // Tighten exclusive label bounds from the total cell sum.
+        if exclusive {
+            let sum_lo: usize = specs.iter().filter(|s| s.label).map(|s| s.lo).sum();
+            let sum_hi: usize = specs
+                .iter()
+                .filter(|s| s.label)
+                .fold(0usize, |acc, s| acc.saturating_add(s.hi));
+            let global_hi = self.eff_max_area.min(self.total_cells);
+            for s in &mut specs {
+                if !s.label {
+                    continue;
+                }
+                let max_from_sum = self.total_cells.saturating_sub(sum_lo.saturating_sub(s.lo));
+                let min_from_sum = self.total_cells.saturating_sub(sum_hi.saturating_sub(s.hi));
+                if max_from_sum < s.hi {
+                    s.hi = max_from_sum;
+                    if s.hi < global_hi {
+                        s.hi_own = true;
+                    }
+                }
+                if min_from_sum > s.lo {
+                    s.lo = min_from_sum;
+                }
+            }
+        }
+        specs
     }
 
     /// Cells a piece of at most `hi` cells around `a` can reach, by distance
     /// over edges that are not Cut, and within its compass counts.
     fn sat_anchor_reach(&self, spec: &AnchorSpec) -> Vec<bool> {
         let n = self.grid.num_cells();
+        let cell_allowed = |c: CellId| -> bool {
+            if !self.grid.cell_exists[c] {
+                return false;
+            }
+            for &p in &spec.pinned {
+                if c != p
+                    && (self.pair_branch.diff_set.contains(&(p, c))
+                        || self.pair_branch.diff_set.contains(&(c, p)))
+                {
+                    return false;
+                }
+            }
+            for &(cc, cp) in &spec.compasses {
+                if c == cc {
+                    continue;
+                }
+                let (ar, ac) = self.grid.cell_pos(cc);
+                let (r, col) = self.grid.cell_pos(c);
+                let need = |lim: Option<usize>, d: usize| lim.is_none_or(|v| d <= v);
+                if !(need(cp.n, ar.saturating_sub(r))
+                    && need(cp.s, r.saturating_sub(ar))
+                    && need(cp.w, ac.saturating_sub(col))
+                    && need(cp.e, col.saturating_sub(ac)))
+                {
+                    return false;
+                }
+                // If a compass count alone saturates the piece's maximum area,
+                // every cell other than the anchor must lie strictly in that half-plane.
+                if cp.n.is_some_and(|v| v + 1 == spec.hi) && r >= ar {
+                    return false;
+                }
+                if cp.s.is_some_and(|v| v + 1 == spec.hi) && r <= ar {
+                    return false;
+                }
+                if cp.w.is_some_and(|v| v + 1 == spec.hi) && col >= ac {
+                    return false;
+                }
+                if cp.e.is_some_and(|v| v + 1 == spec.hi) && col <= ac {
+                    return false;
+                }
+            }
+            true
+        };
         let mut dist = vec![usize::MAX; n];
-        let mut queue = std::collections::VecDeque::from([spec.cell]);
-        dist[spec.cell] = 0;
+        let mut queue = std::collections::VecDeque::new();
+        for &c in &spec.pinned {
+            if cell_allowed(c) {
+                dist[c] = 0;
+                queue.push_back(c);
+            }
+        }
         while let Some(c) = queue.pop_front() {
             if dist[c] + 1 >= spec.hi {
                 continue;
@@ -241,60 +439,169 @@ impl Solver {
                 }
                 let (a, b) = self.grid.edge_cells(e);
                 let o = if a == c { b } else { a };
-                if self.grid.cell_exists[o] && dist[o] == usize::MAX {
+                if dist[o] == usize::MAX && cell_allowed(o) {
                     dist[o] = dist[c] + 1;
                     queue.push_back(o);
                 }
             }
         }
-        let (ar, ac) = self.grid.cell_pos(spec.cell);
-        (0..n)
-            .map(|c| {
-                if dist[c] == usize::MAX {
-                    return false;
-                }
-                let Some(cp) = spec.compass else { return true };
-                let (r, col) = self.grid.cell_pos(c);
-                let need = |lim: Option<usize>, d: usize| lim.is_none_or(|v| d <= v);
-                need(cp.n, ar.saturating_sub(r))
-                    && need(cp.s, r.saturating_sub(ar))
-                    && need(cp.w, ac.saturating_sub(col))
-                    && need(cp.e, col.saturating_sub(ac))
-            })
-            .collect()
+        (0..n).map(|c| dist[c] != usize::MAX).collect()
     }
 
     pub(super) fn sat_anchor_clauses(&self, sat: &mut Sat) {
-        let specs = self.sat_anchor_specs();
+        let mut specs = self.sat_anchor_specs();
         let exclusive = specs.iter().any(|s| s.label);
         if specs.is_empty() {
             return;
         }
         let n = self.grid.num_cells();
         let cells: Vec<CellId> = (0..n).filter(|&c| self.grid.cell_exists[c]).collect();
-        for spec in &specs {
-            let reach = self.sat_anchor_reach(spec);
+        let mut reaches: Vec<Vec<bool>> = specs.iter().map(|s| self.sat_anchor_reach(s)).collect();
+
+        // Pigeonhole anchor merge: if two anchors a, b plus a pairwise-disjoint
+        // set of anchors disjoint from both a and b would exceed total_cells,
+        // then a and b must belong to the exact same piece.
+        if !exclusive && specs.len() >= 2 {
+            let is_disj = |specs: &[AnchorSpec], reaches: &[Vec<bool>], i: usize, j: usize| -> bool {
+                if specs[i].hi < specs[j].lo || specs[j].hi < specs[i].lo {
+                    return true;
+                }
+                if specs[j].pinned.iter().any(|&c| !reaches[i][c])
+                    || specs[i].pinned.iter().any(|&c| !reaches[j][c])
+                {
+                    return true;
+                }
+                for &pa in &specs[i].pinned {
+                    for &pb in &specs[j].pinned {
+                        if self.pair_branch.diff_set.contains(&(pa, pb))
+                            || self.pair_branch.diff_set.contains(&(pb, pa))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+            loop {
+                let mut merged = None;
+                let m = specs.len();
+                'pair: for a in 0..m {
+                    for b in (a + 1)..m {
+                        if is_disj(&specs, &reaches, a, b) {
+                            continue;
+                        }
+                        if specs[a].lo + specs[b].lo < self.total_cells / 3 {
+                            continue;
+                        }
+                        let mut cands: Vec<usize> = (0..m)
+                            .filter(|&x| {
+                                x != a
+                                    && x != b
+                                    && is_disj(&specs, &reaches, x, a)
+                                    && is_disj(&specs, &reaches, x, b)
+                            })
+                            .collect();
+                        cands.sort_unstable_by(|&x, &y| specs[y].lo.cmp(&specs[x].lo));
+                        let mut indep: Vec<usize> = Vec::new();
+                        let mut sum_lo = specs[a].lo + specs[b].lo;
+                        for x in cands {
+                            if indep.iter().all(|&y| is_disj(&specs, &reaches, x, y)) {
+                                indep.push(x);
+                                sum_lo += specs[x].lo;
+                                if sum_lo > self.total_cells {
+                                    merged = Some((a, b));
+                                    break 'pair;
+                                }
+                            }
+                        }
+                    }
+                }
+                let Some((a, b)) = merged else { break };
+                let sb = specs.remove(b);
+                let rb = reaches.remove(b);
+                tracing::info!(
+                    cell_a = ?self.grid.cell_pos(specs[a].cell),
+                    cell_b = ?self.grid.cell_pos(sb.cell),
+                    "pigeonhole anchor merge"
+                );
+                specs[a].pinned.extend(sb.pinned);
+                specs[a].pinned.sort_unstable();
+                specs[a].pinned.dedup();
+                specs[a].lo = specs[a].lo.max(sb.lo);
+                specs[a].hi = specs[a].hi.min(sb.hi);
+                specs[a].hi_own |= sb.hi_own;
+                specs[a].compasses.extend(sb.compasses);
+                for c in 0..n {
+                    reaches[a][c] &= rb[c];
+                }
+            }
+            // Refine each anchor's reach by blocking cells pinned to any anchor
+            // known to be disjoint from it, and re-running BFS from its own pinned cells.
+            let m = specs.len();
+            let mut blocked_for_anchor = vec![vec![false; n]; m];
+            for i in 0..m {
+                for j in 0..m {
+                    if i != j && is_disj(&specs, &reaches, i, j) {
+                        for &c in &specs[j].pinned {
+                            blocked_for_anchor[i][c] = true;
+                        }
+                    }
+                }
+            }
+            for i in 0..m {
+                let mut dist = vec![usize::MAX; n];
+                let mut q = std::collections::VecDeque::new();
+                for &c in &specs[i].pinned {
+                    if reaches[i][c] && !blocked_for_anchor[i][c] {
+                        dist[c] = 0;
+                        q.push_back(c);
+                    }
+                }
+                while let Some(u) = q.pop_front() {
+                    if dist[u] + 1 >= specs[i].hi {
+                        continue;
+                    }
+                    for o in self.sat_links(u) {
+                        if dist[o] == usize::MAX && reaches[i][o] && !blocked_for_anchor[i][o] {
+                            dist[o] = dist[u] + 1;
+                            q.push_back(o);
+                        }
+                    }
+                }
+                for c in 0..n {
+                    reaches[i][c] = dist[c] != usize::MAX;
+                }
+            }
+        }
+
+        for (spec, reach) in specs.iter().zip(&reaches) {
             let mut row = vec![0i32; n];
             for &c in &cells {
                 if reach[c] {
                     row[c] = sat.new_var();
                 }
             }
-            sat.solver.add_clause([row[spec.cell]]);
+            for &c in &spec.pinned {
+                if row[c] != 0 {
+                    sat.solver.add_clause([row[c]]);
+                } else {
+                    sat.solver.add_clause([]);
+                }
+            }
             sat.anchors.push(spec.cell);
             sat.member.push(row);
         }
         let k_count = specs.len();
 
-        // Beyond the anchor, a member has a member neighbour (the piece
-        // has more than one cell).
+        // Every member (including the anchor itself) has a member neighbour
+        // when the piece has at least two cells.
         for (k, spec) in specs.iter().enumerate() {
             if spec.lo < 2 {
                 continue;
             }
             for &c in &cells {
                 let y = sat.member[k][c];
-                if y == 0 || c == spec.cell {
+                if y == 0 {
                     continue;
                 }
                 let mut clause = vec![-y];
@@ -304,6 +611,66 @@ impl Solver {
                         .filter(|&z| z != 0),
                 );
                 sat.solver.add_clause(clause);
+            }
+        }
+
+        // Static spanning-tree connectivity (parent + binary rank) for anchors
+        // with multiple pinned cells or large minimum area so they never waste
+        // lazy rounds disconnecting.
+        for (k, spec) in specs.iter().enumerate() {
+            if exclusive || (spec.pinned.len() < 2 && spec.lo < 10) {
+                continue;
+            }
+            let reach_cells: Vec<CellId> = cells
+                .iter()
+                .copied()
+                .filter(|&c| sat.member[k][c] != 0)
+                .collect();
+            let max_depth = spec.hi.min(reach_cells.len());
+            if max_depth <= 2 {
+                continue;
+            }
+            let bits = (usize::BITS - max_depth.leading_zeros()) as usize;
+            let mut rank: Vec<Vec<i32>> = vec![Vec::new(); n];
+            for &c in &reach_cells {
+                rank[c] = (0..bits).map(|_| sat.new_var()).collect();
+            }
+            let root = spec.cell;
+            for &rb in &rank[root] {
+                sat.solver.add_clause([-rb]);
+            }
+            for &c in &reach_cells {
+                if c == root {
+                    continue;
+                }
+                let yc = sat.member[k][c];
+                let nbs: Vec<CellId> = self
+                    .sat_links(c)
+                    .filter(|&o| sat.member[k][o] != 0)
+                    .collect();
+                let mut parent_clause = vec![-yc];
+                for o in nbs {
+                    let p = sat.new_var();
+                    parent_clause.push(p);
+                    sat.solver.add_clause([-p, sat.member[k][o]]);
+                    // p => rank[c] > rank[o] (strictly greater, LSB to MSB).
+                    let mut prev_gt = 0i32;
+                    for b in 0..bits {
+                        let rc = rank[c][b];
+                        let ro = rank[o][b];
+                        let gt = if b + 1 == bits { p } else { sat.new_var() };
+                        if b == 0 {
+                            sat.solver.add_clause([-gt, rc]);
+                            sat.solver.add_clause([-gt, -ro]);
+                        } else {
+                            sat.solver.add_clause([-gt, rc, -ro]);
+                            sat.solver.add_clause([-gt, rc, prev_gt]);
+                            sat.solver.add_clause([-gt, -ro, prev_gt]);
+                        }
+                        prev_gt = gt;
+                    }
+                }
+                sat.solver.add_clause(parent_clause);
             }
         }
 
@@ -328,31 +695,202 @@ impl Solver {
             }
         }
 
+        let label_ks: Vec<usize> = (0..k_count).filter(|&k| specs[k].label).collect();
         if exclusive {
             for &c in &cells {
-                let ys: Vec<i32> = (0..k_count)
-                    .filter(|&k| specs[k].label)
-                    .map(|k| sat.member[k][c])
+                let ys: Vec<i32> = label_ks
+                    .iter()
+                    .map(|&k| sat.member[k][c])
                     .filter(|&y| y != 0)
                     .collect();
                 sat.solver.add_clause(ys.clone());
                 sat.cardinality(&ys, 1, 1, false);
             }
+            // Planar topology: no 2x2 square can have a checkerboard of two
+            // pieces (nw == se != ne == sw), since both pieces cannot stay
+            // connected across a Jordan curve.
+            if label_ks.len() == 2 {
+                let k0 = label_ks[0];
+                for r in 0..self.grid.rows.saturating_sub(1) {
+                    for col in 0..self.grid.cols.saturating_sub(1) {
+                        let nw = self.grid.cell_id(r, col);
+                        let ne = self.grid.cell_id(r, col + 1);
+                        let sw = self.grid.cell_id(r + 1, col);
+                        let se = self.grid.cell_id(r + 1, col + 1);
+                        if !self.grid.cell_exists[nw]
+                            || !self.grid.cell_exists[ne]
+                            || !self.grid.cell_exists[sw]
+                            || !self.grid.cell_exists[se]
+                        {
+                            continue;
+                        }
+                        let (a, b, c, d) = (
+                            sat.member[k0][nw],
+                            sat.member[k0][ne],
+                            sat.member[k0][sw],
+                            sat.member[k0][se],
+                        );
+                        if a != 0 && b != 0 && c != 0 && d != 0 {
+                            sat.solver.add_clause([-a, b, c, -d]);
+                            sat.solver.add_clause([a, -b, -c, d]);
+                        }
+                    }
+                }
+                // On a full rectangle split into 2 connected pieces, the outer
+                // perimeter can have at most 2 color transitions (Jordan curve).
+                if self.grid.rows >= 2
+                    && self.grid.cols >= 2
+                    && self.total_cells == self.grid.rows * self.grid.cols
+                {
+                    let (rows, cols) = (self.grid.rows, self.grid.cols);
+                    let mut perim = Vec::with_capacity(2 * (rows + cols - 2));
+                    for c in 0..cols {
+                        perim.push(self.grid.cell_id(0, c));
+                    }
+                    for r in 1..rows {
+                        perim.push(self.grid.cell_id(r, cols - 1));
+                    }
+                    for c in (0..cols - 1).rev() {
+                        perim.push(self.grid.cell_id(rows - 1, c));
+                    }
+                    for r in (1..rows - 1).rev() {
+                        perim.push(self.grid.cell_id(r, 0));
+                    }
+                    let mut trans = Vec::with_capacity(perim.len());
+                    for i in 0..perim.len() {
+                        let a = perim[i];
+                        let b = perim[(i + 1) % perim.len()];
+                        if let Some(e) = self.grid.edge_between(a, b) {
+                            if sat.var[e] != 0 {
+                                trans.push(sat.lit(e, true));
+                            }
+                        }
+                    }
+                    sat.cardinality(&trans, 0, 2, false);
+                }
+            }
+            // Exact watchtower diagonal equivalence: two cells share a piece iff
+            // they carry the same exclusive label.
+            for &(v, a, b) in &sat.diagonals {
+                for &k in &label_ks {
+                    let (ya, yb) = (sat.member[k][a], sat.member[k][b]);
+                    if ya != 0 && yb != 0 {
+                        sat.solver.add_clause([-ya, -yb, v]);
+                        sat.solver.add_clause([-v, -ya, yb]);
+                        sat.solver.add_clause([-v, -yb, ya]);
+                    } else if ya != 0 {
+                        sat.solver.add_clause([-v, -ya]);
+                    } else if yb != 0 {
+                        sat.solver.add_clause([-v, -yb]);
+                    }
+                }
+            }
         }
-        // Anchors whose areas cannot agree are in different pieces.
+        // Anchors whose areas cannot agree, cannot reach each other, or are
+        // known incompatible are in different pieces, so their cell sets are
+        // completely disjoint. Otherwise enforce symmetry of anchor membership
+        // (and full same-or-disjoint coupling for large-area pairs).
         for k in 0..k_count {
-            for j in 0..k_count {
-                let disjoint = specs[k].hi < specs[j].lo || specs[j].hi < specs[k].lo;
-                let y = sat.member[k][specs[j].cell];
-                if j != k && disjoint && y != 0 {
-                    sat.solver.add_clause([-y]);
+            for j in (k + 1)..k_count {
+                let ykj = sat.member[k][specs[j].cell];
+                let yjk = sat.member[j][specs[k].cell];
+                let disjoint = ykj == 0
+                    || yjk == 0
+                    || specs[j].pinned.iter().any(|&c| sat.member[k][c] == 0)
+                    || specs[k].pinned.iter().any(|&c| sat.member[j][c] == 0)
+                    || specs[k].hi < specs[j].lo
+                    || specs[j].hi < specs[k].lo
+                    || specs[k].pinned.iter().any(|&pa| {
+                        specs[j].pinned.iter().any(|&pb| {
+                            self.pair_branch.diff_set.contains(&(pa, pb))
+                                || self.pair_branch.diff_set.contains(&(pb, pa))
+                        })
+                    });
+                if disjoint {
+                    for &c in &cells {
+                        let (yk, yj) = (sat.member[k][c], sat.member[j][c]);
+                        if yk != 0 && yj != 0 {
+                            sat.solver.add_clause([-yk, -yj]);
+                        }
+                    }
+                } else {
+                    // Symmetry: anchor j is in anchor k's piece iff k is in j's piece.
+                    sat.solver.add_clause([-ykj, yjk]);
+                    sat.solver.add_clause([-yjk, ykj]);
+                    // For large pairs that could fill much of the grid, enforce
+                    // that their cell sets are either identical or completely disjoint.
+                    if !exclusive && specs[k].lo + specs[j].lo >= self.total_cells / 2 {
+                        let same = ykj;
+                        for &c in &cells {
+                            let (yk, yj) = (sat.member[k][c], sat.member[j][c]);
+                            if yk != 0 && yj != 0 {
+                                sat.solver.add_clause([-same, -yk, yj]);
+                                sat.solver.add_clause([-same, yk, -yj]);
+                                sat.solver.add_clause([same, -yk, -yj]);
+                            } else if yk != 0 {
+                                sat.solver.add_clause([-same, -yk]);
+                            } else if yj != 0 {
+                                sat.solver.add_clause([-same, -yj]);
+                            }
+                        }
+                    }
+                }
+            }
+            for &(a, b) in &self.pair_branch.diffs {
+                let (ya, yb) = (sat.member[k][a], sat.member[k][b]);
+                if ya != 0 && yb != 0 {
+                    sat.solver.add_clause([-ya, -yb]);
+                }
+            }
+        }
+
+        // Size separation among fixed-area exclusive labels: adjacent cells
+        // cannot belong to two distinct labels of the same exact area.
+        if exclusive && self.puzzle.rules.size_separation {
+            let mut by_area: std::collections::HashMap<usize, Vec<usize>> =
+                std::collections::HashMap::new();
+            for &k in &label_ks {
+                if specs[k].lo == specs[k].hi {
+                    by_area.entry(specs[k].lo).or_default().push(k);
+                }
+            }
+            for ks in by_area.values() {
+                if ks.len() < 2 {
+                    continue;
+                }
+                let mut has_area = vec![0i32; n];
+                for &c in &cells {
+                    let ys: Vec<i32> = ks
+                        .iter()
+                        .map(|&k| sat.member[k][c])
+                        .filter(|&y| y != 0)
+                        .collect();
+                    if !ys.is_empty() {
+                        let v = sat.new_var();
+                        has_area[c] = v;
+                        for y in ys {
+                            sat.solver.add_clause([-y, v]);
+                        }
+                    }
+                }
+                for &e in &sat.real {
+                    let (a, b) = self.grid.edge_cells(e);
+                    if has_area[a] != 0 && has_area[b] != 0 {
+                        sat.solver
+                            .add_clause([-has_area[a], -has_area[b], sat.lit(e, false)]);
+                    }
                 }
             }
         }
 
         let index: std::collections::HashMap<CellId, usize> =
             specs.iter().enumerate().map(|(k, s)| (s.cell, k)).collect();
-        let related: std::collections::HashSet<usize> = self
+        let has_area_edge_clue = self
+            .puzzle
+            .edge_clues
+            .iter()
+            .any(|cl| !matches!(cl.kind, EdgeClueKind::Delta));
+        let mut related: std::collections::HashSet<usize> = self
             .puzzle
             .edge_clues
             .iter()
@@ -363,7 +901,41 @@ impl Solver {
             })
             .flatten()
             .collect();
+        if exclusive && has_area_edge_clue && label_ks.len() <= 12 {
+            for &k in &label_ks {
+                if specs[k].lo < specs[k].hi {
+                    related.insert(k);
+                }
+            }
+        }
         let mut counters: Vec<Vec<i32>> = vec![Vec::new(); k_count];
+        let mut counter_exact = vec![false; k_count];
+        // When exclusive labels partition the grid and every label except the
+        // largest has a fixed exact area, that largest label's area is already
+        // determined by the others; skip its totalizer unless an edge clue needs it.
+        let skip_complement_label = if exclusive && label_ks.len() >= 2 {
+            let largest = *label_ks.iter().max_by_key(|&&k| specs[k].hi).unwrap();
+            let others_exact = label_ks
+                .iter()
+                .all(|&k| k == largest || specs[k].lo == specs[k].hi);
+            let others_sum: usize = label_ks
+                .iter()
+                .filter(|&&k| k != largest)
+                .map(|&k| specs[k].lo)
+                .sum();
+            let rem = self.total_cells.saturating_sub(others_sum);
+            if others_exact
+                && !related.contains(&largest)
+                && specs[largest].lo == rem
+                && specs[largest].hi == rem
+            {
+                Some(largest)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         for (k, spec) in specs.iter().enumerate() {
             let all: Vec<i32> = cells
                 .iter()
@@ -372,31 +944,70 @@ impl Solver {
                 .collect();
             // A loose global upper bound costs a large counter for little.
             let want = related.contains(&k);
-            let hi = if want || spec.hi_own || spec.hi <= LOOSE_AREA {
+            let hi = if spec.hi_own || spec.hi <= LOOSE_AREA {
                 spec.hi
             } else {
                 usize::MAX
             };
-            counters[k] = sat.cardinality(&all, spec.lo, hi, want);
-            if let Some(cp) = spec.compass {
-                let (ar, ac) = self.grid.cell_pos(spec.cell);
+            // Directional compass cardinalities already enforce a lower bound
+            // on total cells; skip the redundant full-set counter when no upper
+            // bound or external counter is needed.
+            let compass_implies_lo = spec.compasses.iter().any(|&(_, cp)| {
+                let dir_lo = (cp.n.unwrap_or(0) + cp.s.unwrap_or(0) + 1)
+                    .max(cp.w.unwrap_or(0) + cp.e.unwrap_or(0) + 1);
+                !want && hi >= all.len() && spec.lo <= dir_lo
+            });
+            if skip_complement_label != Some(k) && !compass_implies_lo {
+                if want && hi >= all.len() && !exclusive && all.len() > EDGE_COUNTER_CAP {
+                    // Sound partial counter capped at EDGE_COUNTER_CAP.
+                    let lim = EDGE_COUNTER_CAP.max(spec.lo).min(all.len());
+                    let out = sat.totalizer(&all, lim);
+                    if spec.lo >= 1 && spec.lo <= out.len() {
+                        sat.solver.add_clause([out[spec.lo - 1]]);
+                    }
+                    counter_exact[k] = lim >= all.len();
+                    counters[k] = out;
+                } else {
+                    counters[k] = sat.cardinality(&all, spec.lo, hi, want);
+                    counter_exact[k] = true;
+                }
+            }
+            let mut seen_dir: std::collections::HashSet<(Vec<i32>, usize)> =
+                std::collections::HashSet::new();
+            for &(cc, cp) in &spec.compasses {
+                let (ar, ac) = self.grid.cell_pos(cc);
                 for (count, dir) in [(cp.n, 0), (cp.s, 1), (cp.w, 2), (cp.e, 3)] {
                     let Some(v) = count else { continue };
-                    let lits: Vec<i32> = cells
-                        .iter()
-                        .filter(|&&c| {
-                            let (r, col) = self.grid.cell_pos(c);
-                            match dir {
-                                0 => r < ar,
-                                1 => r > ar,
-                                2 => col < ac,
-                                _ => col > ac,
+                    let mut pinned_in_dir = 0usize;
+                    let mut lits = Vec::new();
+                    for &c in &cells {
+                        let (r, col) = self.grid.cell_pos(c);
+                        let in_dir = match dir {
+                            0 => r < ar,
+                            1 => r > ar,
+                            2 => col < ac,
+                            _ => col > ac,
+                        };
+                        if !in_dir {
+                            continue;
+                        }
+                        if spec.pinned.binary_search(&c).is_ok() {
+                            pinned_in_dir += 1;
+                        } else {
+                            let y = sat.member[k][c];
+                            if y != 0 {
+                                lits.push(y);
                             }
-                        })
-                        .map(|&c| sat.member[k][c])
-                        .filter(|&y| y != 0)
-                        .collect();
-                    sat.cardinality(&lits, v, v, false);
+                        }
+                    }
+                    if pinned_in_dir > v {
+                        sat.solver.add_clause([]);
+                        continue;
+                    }
+                    let rem = v - pinned_in_dir;
+                    if seen_dir.insert((lits.clone(), rem)) {
+                        sat.cardinality(&lits, rem, rem, false);
+                    }
                 }
             }
             // Exactly one cell of each rose symbol.
@@ -414,52 +1025,177 @@ impl Solver {
             }
         }
 
-        // Areas across edge clues.
-        for clue in &self.puzzle.edge_clues {
-            let (a, b) = self.grid.edge_cells(clue.edge);
-            let (Some(&ka), Some(&kb)) = (index.get(&a), index.get(&b)) else {
-                continue;
-            };
-            let (ca, cb) = (counters[ka].clone(), counters[kb].clone());
+        let add_edge_area_rel = |sat: &mut Sat,
+                                 guards: &[i32],
+                                 kind: EdgeClueKind,
+                                 ca: &[i32],
+                                 exact_a: bool,
+                                 cb: &[i32],
+                                 exact_b: bool| {
+            let la = ca.len() as isize;
+            let lb = cb.len() as isize;
             let top = self.total_cells as isize + 1;
-            match clue.kind {
+            match kind {
                 EdgeClueKind::Delta => {}
                 EdgeClueKind::Gemini => {
-                    for x in 2..=top {
-                        sat.count_clause(&[(&ca, x, false), (&cb, x, true)]);
-                        sat.count_clause(&[(&cb, x, false), (&ca, x, true)]);
+                    let lim = if exact_a && exact_b {
+                        top
+                    } else if exact_a {
+                        la.min(lb) + 1
+                    } else if exact_b {
+                        la.min(lb) + 1
+                    } else {
+                        la.min(lb)
+                    };
+                    for x in 2..=lim {
+                        if x <= la || exact_a {
+                            if x <= lb || exact_b {
+                                sat.count_clause_guarded(guards, &[(ca, x, false), (cb, x, true)]);
+                                sat.count_clause_guarded(guards, &[(cb, x, false), (ca, x, true)]);
+                            }
+                        }
                     }
                 }
                 EdgeClueKind::Inequality { smaller_first } => {
-                    let (lo, hi) = if smaller_first {
-                        (&ca, &cb)
+                    let (lo, elo, hi, ehi) = if smaller_first {
+                        (ca, exact_a, cb, exact_b)
                     } else {
-                        (&cb, &ca)
+                        (cb, exact_b, ca, exact_a)
                     };
+                    let llo = lo.len() as isize;
+                    let lhi = hi.len() as isize;
                     for x in 1..=top {
-                        sat.count_clause(&[(lo, x, false), (hi, x + 1, true)]);
+                        if (x <= llo || elo) && (x + 1 <= lhi || ehi) {
+                            sat.count_clause_guarded(guards, &[(lo, x, false), (hi, x + 1, true)]);
+                        }
                     }
                 }
                 EdgeClueKind::Diff { value } => {
                     let d = value as isize;
                     for x in 1..=top {
-                        // |a - b| <= d
-                        sat.count_clause(&[(&ca, x, false), (&cb, x - d, true)]);
-                        sat.count_clause(&[(&cb, x, false), (&ca, x - d, true)]);
-                        // a = x: b <= x - d or b >= x + d (and alike for b)
-                        sat.count_clause(&[
-                            (&ca, x, false),
-                            (&ca, x + 1, true),
-                            (&cb, x - d + 1, false),
-                            (&cb, x + d, true),
-                        ]);
+                        // |a - b| <= d: a >= x => b >= x - d (and vice versa).
+                        if (x <= la || exact_a) && (x - d <= lb || exact_b) {
+                            sat.count_clause_guarded(guards, &[(ca, x, false), (cb, x - d, true)]);
+                        }
+                        if (x <= lb || exact_b) && (x - d <= la || exact_a) {
+                            sat.count_clause_guarded(guards, &[(cb, x, false), (ca, x - d, true)]);
+                        }
+                        // a = x => b <= x - d or b >= x + d.
+                        if (x < la || exact_a)
+                            && (x - d + 1 <= lb || exact_b)
+                            && (x + d <= lb || exact_b)
+                        {
+                            sat.count_clause_guarded(
+                                guards,
+                                &[
+                                    (ca, x, false),
+                                    (ca, x + 1, true),
+                                    (cb, x - d + 1, false),
+                                    (cb, x + d, true),
+                                ],
+                            );
+                        }
+                        // b = x => a <= x - d or a >= x + d.
+                        if (x < lb || exact_b)
+                            && (x - d + 1 <= la || exact_a)
+                            && (x + d <= la || exact_a)
+                        {
+                            sat.count_clause_guarded(
+                                guards,
+                                &[
+                                    (cb, x, false),
+                                    (cb, x + 1, true),
+                                    (ca, x - d + 1, false),
+                                    (ca, x + d, true),
+                                ],
+                            );
+                        }
+                    }
+                }
+            }
+        };
+
+        // Areas across edge clues.
+        for clue in &self.puzzle.edge_clues {
+            if matches!(clue.kind, EdgeClueKind::Delta) {
+                continue;
+            }
+            let (a, b) = self.grid.edge_cells(clue.edge);
+            if !self.grid.cell_exists[a] || !self.grid.cell_exists[b] {
+                continue;
+            }
+            if let (Some(&ka), Some(&kb)) = (index.get(&a), index.get(&b)) {
+                if !counters[ka].is_empty() && !counters[kb].is_empty() {
+                    let (ca, cb) = (counters[ka].clone(), counters[kb].clone());
+                    add_edge_area_rel(
+                        sat,
+                        &[],
+                        clue.kind,
+                        &ca,
+                        counter_exact[ka],
+                        &cb,
+                        counter_exact[kb],
+                    );
+                    continue;
+                }
+            }
+            if exclusive {
+                for &ka in &label_ks {
+                    let ya = sat.member[ka][a];
+                    if ya == 0 {
+                        continue;
+                    }
+                    let (loa, hia) = (specs[ka].lo, specs[ka].hi);
+                    for &kb in &label_ks {
+                        if ka == kb {
+                            continue;
+                        }
+                        let yb = sat.member[kb][b];
+                        if yb == 0 {
+                            continue;
+                        }
+                        let (lob, hib) = (specs[kb].lo, specs[kb].hi);
+                        let feasible = match clue.kind {
+                            EdgeClueKind::Delta => true,
+                            EdgeClueKind::Gemini => hia >= lob && hib >= loa,
+                            EdgeClueKind::Inequality { smaller_first } => {
+                                if smaller_first {
+                                    loa < hib
+                                } else {
+                                    lob < hia
+                                }
+                            }
+                            EdgeClueKind::Diff { value } => {
+                                (loa <= hib + value && hia >= lob + value)
+                                    || (lob <= hia + value && hib >= loa + value)
+                            }
+                        };
+                        if !feasible {
+                            sat.solver.add_clause([-ya, -yb]);
+                        } else if label_ks.len() <= 12 && (loa < hia || lob < hib) {
+                            let ca = counters[ka].clone();
+                            let cb = counters[kb].clone();
+                            if !ca.is_empty() && !cb.is_empty() {
+                                let g = sat.new_var();
+                                sat.solver.add_clause([-ya, -yb, g]);
+                                add_edge_area_rel(
+                                    sat,
+                                    &[-g],
+                                    clue.kind,
+                                    &ca,
+                                    counter_exact[ka],
+                                    &cb,
+                                    counter_exact[kb],
+                                );
+                            }
+                        }
                     }
                 }
             }
         }
         tracing::info!(
             anchors = k_count,
-            labels = specs.iter().filter(|s| s.label).count(),
+            labels = label_ks.len(),
             exclusive,
             vars = sat.top,
             clauses = sat.solver.num_clauses(),
@@ -526,6 +1262,14 @@ impl Solver {
                 lits
             };
             let home_rim = rim(&comps[0]);
+            tracing::debug!(
+                anchor = k,
+                cell = ?self.grid.cell_pos(sat.anchors[k]),
+                comps = comps.len(),
+                home_sz = comps[0].len(),
+                other_sz = comps[1..].iter().map(|c| c.len()).sum::<usize>(),
+                "sat anchor disconnected"
+            );
             for cells in &comps[1..] {
                 let own_rim = rim(cells);
                 for &c in cells {
