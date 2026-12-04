@@ -11,11 +11,13 @@ use crate::types::*;
 /// checking them on every propagation costs more than it prunes.
 const MAX_TRACKED: usize = 1000;
 
-/// Placements of one clue, each as the edges it decides: `true` for a
-/// boundary edge (Cut), `false` for an inner edge (Uncut).
+/// Placements of one clue, each as the edges it decides (`true` for Cut,
+/// `false` for Uncut), along with its cell list and canonical shape.
 #[derive(Debug)]
 pub(crate) struct ClueTable {
     pub(crate) placements: Vec<Vec<(EdgeId, bool)>>,
+    pub(crate) cell_sets: Vec<Vec<CellId>>,
+    pub(crate) canonicals: Vec<Shape>,
 }
 
 impl Solver {
@@ -48,6 +50,8 @@ impl Solver {
                 continue;
             }
             let mut placements = Vec::with_capacity(pieces.len());
+            let mut cell_sets = Vec::with_capacity(pieces.len());
+            let mut canonicals = Vec::with_capacity(pieces.len());
             for piece in pieces {
                 for &c in &piece.cells {
                     inside[c] = true;
@@ -76,9 +80,15 @@ impl Solver {
                     .all(|&(e, cut)| self.placement_edge_ok(e, cut))
                 {
                     placements.push(decided);
+                    cell_sets.push(piece.cells.clone());
+                    canonicals.push(piece.canonical.clone());
                 }
             }
-            tables.push(ClueTable { placements });
+            tables.push(ClueTable {
+                placements,
+                cell_sets,
+                canonicals,
+            });
         }
         tracing::info!(
             clues = tables.len(),

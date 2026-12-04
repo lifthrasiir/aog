@@ -208,10 +208,98 @@ impl Solver {
         }
         self.sat_vertex_clauses(&mut sat);
         self.sat_palisade_clauses(&mut sat);
+        self.sat_clue_table_clauses(&mut sat);
         if !self.sat_plain {
             self.sat_anchor_clauses(&mut sat);
         }
         sat
+    }
+
+    /// Encode pre-computed exhaustive clue placement tables as edge clauses,
+    /// plus direct mismatch and size-separation clauses among placements.
+    fn sat_clue_table_clauses(&self, sat: &mut Sat) {
+        if self.clue_tables.is_empty() {
+            return;
+        }
+        let mut by_cells: std::collections::HashMap<&[CellId], i32> =
+            std::collections::HashMap::new();
+        let mut by_shape: std::collections::HashMap<&Shape, Vec<i32>> =
+            std::collections::HashMap::new();
+        let mut by_area_cell: std::collections::HashMap<usize, Vec<Vec<i32>>> =
+            std::collections::HashMap::new();
+        let n = self.grid.num_cells();
+        let want_mismatch = self.puzzle.rules.mismatch;
+        let want_size_sep = self.puzzle.rules.size_separation;
+
+        for table in self.clue_tables.iter() {
+            if table.placements.is_empty() {
+                sat.solver.add_clause([]);
+                return;
+            }
+            let mut pvars = Vec::with_capacity(table.placements.len());
+            for ((placement, cells), canon) in table
+                .placements
+                .iter()
+                .zip(&table.cell_sets)
+                .zip(&table.canonicals)
+            {
+                let pv = if let Some(&existing) = by_cells.get(cells.as_slice()) {
+                    existing
+                } else {
+                    let pv = sat.new_var();
+                    by_cells.insert(cells.as_slice(), pv);
+                    for &(e, cut) in placement {
+                        if sat.var[e] != 0 {
+                            sat.solver.add_clause([-pv, sat.lit(e, cut)]);
+                        }
+                    }
+                    if want_mismatch {
+                        by_shape.entry(canon).or_default().push(pv);
+                    }
+                    if want_size_sep {
+                        let entry = by_area_cell
+                            .entry(cells.len())
+                            .or_insert_with(|| vec![Vec::new(); n]);
+                        for &c in cells {
+                            entry[c].push(pv);
+                        }
+                    }
+                    pv
+                };
+                pvars.push(pv);
+            }
+            sat.solver.add_clause(pvars);
+        }
+
+        if want_mismatch {
+            for pvars in by_shape.values() {
+                if pvars.len() >= 2 {
+                    sat.cardinality(pvars, 0, 1, false);
+                }
+            }
+        }
+
+        if want_size_sep {
+            for cell_pvars in by_area_cell.values() {
+                let mut has_area = vec![0i32; n];
+                for c in 0..n {
+                    if !cell_pvars[c].is_empty() {
+                        let v = sat.new_var();
+                        has_area[c] = v;
+                        for &pv in &cell_pvars[c] {
+                            sat.solver.add_clause([-pv, v]);
+                        }
+                    }
+                }
+                for &e in &sat.real {
+                    let (a, b) = self.grid.edge_cells(e);
+                    if has_area[a] != 0 && has_area[b] != 0 {
+                        sat.solver
+                            .add_clause([-has_area[a], -has_area[b], sat.lit(e, false)]);
+                    }
+                }
+            }
+        }
     }
 
     /// Forbid assignments of `vars` (literal "cut" each) under which
