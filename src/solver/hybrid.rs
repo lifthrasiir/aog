@@ -307,6 +307,7 @@ impl Solver {
             }
         }
         let mut dlx = crate::dlx::Dlx::new(num_cells + num_enum);
+        dlx.set_stop(self.stop.clone());
         for (i, (clue_idx, p)) in placements.iter().enumerate() {
             let mut cols: Vec<usize> = p.cells.iter().map(|&c| cell_to_col[c]).collect();
             cols.push(num_cells + dense[*clue_idx]);

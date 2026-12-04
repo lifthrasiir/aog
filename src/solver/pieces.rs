@@ -349,6 +349,7 @@ impl Solver {
             }
         }
         let mut dlx = Dlx::with_secondary(num_cells, shape_col.len());
+        dlx.set_stop(self.stop.clone());
         for (i, p) in placements.iter().enumerate() {
             let mut cols: Vec<usize> = p.cells.iter().map(|&c| cell_to_col[c]).collect();
             cols.sort();

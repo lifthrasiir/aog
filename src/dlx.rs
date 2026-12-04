@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 /// Dancing Links (DLX) — Knuth's Algorithm X for exact cover.
 ///
 /// Node layout:
@@ -14,6 +17,8 @@ pub struct Dlx {
     col: Vec<usize>,    // column-header node index for each node
     row_id: Vec<usize>, // external row identifier for each data node
     size: Vec<usize>,   // active row count for each column header
+    stop: Option<Arc<AtomicBool>>,
+    nodes: u64,
 }
 
 impl Dlx {
@@ -58,7 +63,14 @@ impl Dlx {
             col,
             row_id,
             size,
+            stop: None,
+            nodes: 0,
         }
+    }
+
+    /// Set a shared cancellation flag checked periodically during search.
+    pub fn set_stop(&mut self, stop: Option<Arc<AtomicBool>>) {
+        self.stop = stop;
     }
 
     /// Add a row that covers the given column indices.
@@ -187,6 +199,16 @@ impl Dlx {
         F: FnMut(&[usize]) -> bool,
         G: FnMut(&[usize]) -> bool,
     {
+        self.nodes = self.nodes.wrapping_add(1);
+        if self.nodes & 0xff == 0
+            && self
+                .stop
+                .as_ref()
+                .is_some_and(|s| s.load(Ordering::Relaxed))
+        {
+            return false;
+        }
+
         // All columns covered → report solution.
         if self.right[0] == 0 {
             return callback(solution);
