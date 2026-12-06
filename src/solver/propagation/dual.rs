@@ -478,7 +478,7 @@ mod tests {
         // (we cut all horizontal edges). But vertical edges within each
         // group might have some Unknowns... actually we Uncut all of them.
         // Let me check if there are any Unknown edges at all.
-        let has_unknown = s.edges.iter().any(|&e| e == EdgeState::Unknown);
+        let has_unknown = s.edges.contains(&EdgeState::Unknown);
         if !has_unknown {
             return; // nothing to test
         }

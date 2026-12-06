@@ -160,7 +160,7 @@ impl Labeling {
         let mut must = 0u64;
         let mut rest = lmask;
         while rest != 0 {
-            let bit = rest & rest.wrapping_neg();
+            let bit = rest.isolate_lowest_one();
             rest &= rest - 1;
             for s in 0..8 {
                 if cs.syms >> s & 1 == 0 {

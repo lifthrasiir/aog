@@ -529,6 +529,113 @@ impl Solver {
     }
 }
 
+impl Solver {
+    /// The rules a finished piece satisfies on its own: area bounds, boxy and
+    /// non-boxy, shape bank, its cell clues (area, polyomino, palisade,
+    /// compass), one cell of every rose symbol, and one clue under solitude.
+    /// `shape` is the canonical shape of `cells`; `inside` tells membership.
+    pub(crate) fn piece_alone_ok(
+        &self,
+        cells: &[CellId],
+        shape: &Shape,
+        inside: &dyn Fn(CellId) -> bool,
+    ) -> bool {
+        let rules = &self.puzzle.rules;
+        let area = cells.len();
+        if rules.minimum.is_some_and(|m| area < m) || rules.maximum.is_some_and(|m| area > m) {
+            return false;
+        }
+        if rules.boxy || rules.non_boxy {
+            let rect = polyomino::is_rectangular_shape(shape);
+            if rules.boxy != rect {
+                return false;
+            }
+        }
+        if !rules.shape_bank.is_empty() && !rules.shape_bank.iter().any(|s| canonical(s) == *shape)
+        {
+            return false;
+        }
+        let mut roses = 0u8;
+        let mut clues = 0usize;
+        for &c in cells {
+            let s = self.cell_rose_sym[c];
+            if s != u8::MAX {
+                if roses & (1 << s) != 0 {
+                    return false;
+                }
+                roses |= 1 << s;
+            }
+            for &i in &self.cell_clues_indexed[c] {
+                clues += 1;
+                match &self.puzzle.cell_clues[i] {
+                    CellClue::Area { value, .. } => {
+                        if *value != area {
+                            return false;
+                        }
+                    }
+                    CellClue::Polyomino { shape: s, .. } => {
+                        if canonical(s) != *shape {
+                            return false;
+                        }
+                    }
+                    CellClue::Palisade { kind, .. } => {
+                        let mut num_cut = 0usize;
+                        let mut cut_mask = 0u8;
+                        for (k, e) in self.grid.cell_edges(c).into_array().into_iter().enumerate() {
+                            let split = e.is_none_or(|e| {
+                                let (a, b) = self.grid.edge_cells(e);
+                                let o = if a == c { b } else { a };
+                                !self.grid.cell_exists[o] || !inside(o)
+                            });
+                            if split {
+                                num_cut += 1;
+                                cut_mask |= 1 << k;
+                            }
+                        }
+                        let ok = Rotation::all().iter().any(|rot| {
+                            let (count, must) = kind.pattern_at_rotation(rot.index());
+                            num_cut == count && cut_mask & must == must
+                        });
+                        if !ok {
+                            return false;
+                        }
+                    }
+                    CellClue::Compass { cell, compass } => {
+                        let (cr, cc) = self.grid.cell_pos(*cell);
+                        let mut counts = [0usize; 4]; // N, S, E, W
+                        for &o in cells {
+                            let (r, col) = self.grid.cell_pos(o);
+                            counts[0] += (r < cr) as usize;
+                            counts[1] += (r > cr) as usize;
+                            counts[2] += (col > cc) as usize;
+                            counts[3] += (col < cc) as usize;
+                        }
+                        let spec = [compass.n, compass.s, compass.e, compass.w];
+                        if spec
+                            .iter()
+                            .zip(counts)
+                            .any(|(s, got)| s.is_some_and(|v| v != got))
+                        {
+                            return false;
+                        }
+                    }
+                    CellClue::Rose { .. } | CellClue::Replica { .. } => {}
+                    CellClue::Balance { .. }
+                    | CellClue::Anchor { .. }
+                    | CellClue::Calipers { .. } => {}
+                }
+            }
+        }
+        if !self.piece_ll_ok(cells) {
+            return false;
+        }
+        if roses != self.rose_bits_all {
+            return false;
+        }
+        !(rules.solitude && clues != 1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,112 +782,5 @@ mod tests {
         assert!(corner_palisade_valid("p2"));
         assert!(!corner_palisade_valid("p0"));
         assert!(!corner_palisade_valid("p="));
-    }
-}
-
-impl Solver {
-    /// The rules a finished piece satisfies on its own: area bounds, boxy and
-    /// non-boxy, shape bank, its cell clues (area, polyomino, palisade,
-    /// compass), one cell of every rose symbol, and one clue under solitude.
-    /// `shape` is the canonical shape of `cells`; `inside` tells membership.
-    pub(crate) fn piece_alone_ok(
-        &self,
-        cells: &[CellId],
-        shape: &Shape,
-        inside: &dyn Fn(CellId) -> bool,
-    ) -> bool {
-        let rules = &self.puzzle.rules;
-        let area = cells.len();
-        if rules.minimum.is_some_and(|m| area < m) || rules.maximum.is_some_and(|m| area > m) {
-            return false;
-        }
-        if rules.boxy || rules.non_boxy {
-            let rect = polyomino::is_rectangular_shape(shape);
-            if rules.boxy != rect {
-                return false;
-            }
-        }
-        if !rules.shape_bank.is_empty() && !rules.shape_bank.iter().any(|s| canonical(s) == *shape)
-        {
-            return false;
-        }
-        let mut roses = 0u8;
-        let mut clues = 0usize;
-        for &c in cells {
-            let s = self.cell_rose_sym[c];
-            if s != u8::MAX {
-                if roses & (1 << s) != 0 {
-                    return false;
-                }
-                roses |= 1 << s;
-            }
-            for &i in &self.cell_clues_indexed[c] {
-                clues += 1;
-                match &self.puzzle.cell_clues[i] {
-                    CellClue::Area { value, .. } => {
-                        if *value != area {
-                            return false;
-                        }
-                    }
-                    CellClue::Polyomino { shape: s, .. } => {
-                        if canonical(s) != *shape {
-                            return false;
-                        }
-                    }
-                    CellClue::Palisade { kind, .. } => {
-                        let mut num_cut = 0usize;
-                        let mut cut_mask = 0u8;
-                        for (k, e) in self.grid.cell_edges(c).into_array().into_iter().enumerate() {
-                            let split = e.is_none_or(|e| {
-                                let (a, b) = self.grid.edge_cells(e);
-                                let o = if a == c { b } else { a };
-                                !self.grid.cell_exists[o] || !inside(o)
-                            });
-                            if split {
-                                num_cut += 1;
-                                cut_mask |= 1 << k;
-                            }
-                        }
-                        let ok = Rotation::all().iter().any(|rot| {
-                            let (count, must) = kind.pattern_at_rotation(rot.index());
-                            num_cut == count && cut_mask & must == must
-                        });
-                        if !ok {
-                            return false;
-                        }
-                    }
-                    CellClue::Compass { cell, compass } => {
-                        let (cr, cc) = self.grid.cell_pos(*cell);
-                        let mut counts = [0usize; 4]; // N, S, E, W
-                        for &o in cells {
-                            let (r, col) = self.grid.cell_pos(o);
-                            counts[0] += (r < cr) as usize;
-                            counts[1] += (r > cr) as usize;
-                            counts[2] += (col > cc) as usize;
-                            counts[3] += (col < cc) as usize;
-                        }
-                        let spec = [compass.n, compass.s, compass.e, compass.w];
-                        if spec
-                            .iter()
-                            .zip(counts)
-                            .any(|(s, got)| s.is_some_and(|v| v != got))
-                        {
-                            return false;
-                        }
-                    }
-                    CellClue::Rose { .. } | CellClue::Replica { .. } => {}
-                    CellClue::Balance { .. }
-                    | CellClue::Anchor { .. }
-                    | CellClue::Calipers { .. } => {}
-                }
-            }
-        }
-        if !self.piece_ll_ok(cells) {
-            return false;
-        }
-        if roses != self.rose_bits_all {
-            return false;
-        }
-        !(rules.solitude && clues != 1)
     }
 }

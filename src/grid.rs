@@ -455,15 +455,13 @@ mod tests {
         for i in 0..=g.rows {
             for j in 0..=g.cols {
                 let v = g.vertex(i, j);
-                for maybe_e in g.vertex_edges(i, j) {
-                    if let Some(e) = maybe_e {
-                        let (v1, v2) = g.edge_vertices(e);
-                        assert!(
-                            v1 == v || v2 == v,
-                            "vertex_edges({i},{j}) returned edge {e}, \
-                             but its endpoints are vertex {v1} and {v2}, not {v}"
-                        );
-                    }
+                for e in g.vertex_edges(i, j).into_iter().flatten() {
+                    let (v1, v2) = g.edge_vertices(e);
+                    assert!(
+                        v1 == v || v2 == v,
+                        "vertex_edges({i},{j}) returned edge {e}, \
+                         but its endpoints are vertex {v1} and {v2}, not {v}"
+                    );
                 }
             }
         }
