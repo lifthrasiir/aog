@@ -224,6 +224,7 @@ impl Solver {
         // Anchor membership reasons over edges only.
         if !self.sat_plain && self.bridges.is_empty() {
             self.sat_anchor_clauses(&mut sat);
+            self.sat_match_clauses(&mut sat);
         }
         sat
     }

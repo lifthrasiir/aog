@@ -15,6 +15,7 @@ mod progress;
 mod sat;
 mod sat_anchor;
 mod sat_ll;
+mod sat_match;
 mod propagation;
 pub(crate) mod shapes;
 mod two_piece;
