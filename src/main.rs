@@ -1,3 +1,8 @@
+// Index loops over several parallel arrays (cells, edges, labels) are the
+// norm here and read better than zipped iterators; the SAT encoders take
+// many inputs by design.
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+
 mod dlx;
 mod formatter;
 mod grid;

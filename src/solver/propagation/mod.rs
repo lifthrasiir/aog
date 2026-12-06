@@ -169,7 +169,7 @@ impl Solver {
                 "loop_closure",
                 !self.in_probing
                     && self.rose_bits_all != 0
-                    && self.prop.exact_piece_count.map_or(false, |p| p >= 2),
+                    && self.prop.exact_piece_count.is_some_and(|p| p >= 2),
                 self.propagate_loop_closure()
             );
             run_prop!(
@@ -194,7 +194,7 @@ impl Solver {
             run_prop!(
                 "dual_conn",
                 self.comps_fresh()
-                    && self.rose_bits_all != 0 && self.prop.exact_piece_count.map_or(false, |p| p >= 2),
+                    && self.rose_bits_all != 0 && self.prop.exact_piece_count.is_some_and(|p| p >= 2),
                 self.propagate_dual_connectivity()
             );
             run_prop!("rose_parity", self.comps_fresh(), self.propagate_parity());

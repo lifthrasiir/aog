@@ -67,8 +67,8 @@ impl Parser {
             .position(|l| {
                 let t = l.trim_start();
                 t.len() >= 3
-                    && t.chars().next().map_or(false, is_vertex_char)
-                    && l.chars().next_back().map_or(false, is_vertex_char)
+                    && t.chars().next().is_some_and(is_vertex_char)
+                    && l.chars().next_back().is_some_and(is_vertex_char)
                     && t.contains('+')
             })
             .ok_or_else(|| ParseError("no grid found".into()))?;
@@ -78,12 +78,11 @@ impl Parser {
             let l = &self.lines[i];
             let t = l.trim_start();
             if !t.is_empty()
-                && t.chars().next().map_or(false, is_vertex_char)
-                && l.chars().next_back().map_or(false, is_vertex_char)
+                && t.chars().next().is_some_and(is_vertex_char)
+                && l.chars().next_back().is_some_and(is_vertex_char)
                 && t.contains('+')
+                || t.starts_with('|') && l.ends_with('|')
             {
-                self.grid_end = i;
-            } else if t.starts_with('|') && l.ends_with('|') {
                 self.grid_end = i;
             } else {
                 break;
@@ -301,7 +300,7 @@ impl Parser {
         for i in self.grid_start..=self.grid_end {
             let line = self.lines[i].clone();
             let t = line.trim_start();
-            if t.is_empty() || !t.chars().next().map_or(false, is_vertex_char) {
+            if t.is_empty() || !t.chars().next().is_some_and(is_vertex_char) {
                 continue;
             }
 
@@ -384,7 +383,7 @@ impl Parser {
         for i in self.grid_start..=self.grid_end {
             let line = &self.lines[i];
             let t = line.trim_start();
-            if t.chars().next().map_or(false, is_vertex_char) {
+            if t.chars().next().is_some_and(is_vertex_char) {
                 for (col, ch) in line.char_indices() {
                     if is_vertex_char(ch) {
                         cols_set.insert(col);

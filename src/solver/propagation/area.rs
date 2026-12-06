@@ -378,11 +378,10 @@ impl Solver {
                     }
                     let ci1 = self.curr_comp_id[c1];
                     let ci2 = self.curr_comp_id[c2];
-                    if ci1 != ci2 {
-                        if !self.set_edge(e, EdgeState::Cut) {
+                    if ci1 != ci2
+                        && !self.set_edge(e, EdgeState::Cut) {
                             return Err(());
                         }
-                    }
                 }
             }
         }
@@ -641,6 +640,7 @@ impl Solver {
     /// check if they are incompatible. If so:
     /// - If adjacent: force the edge between them to Cut
     /// - If non-adjacent: add to diffs
+    ///
     /// Returns the number of incompatibilities found.
     pub(crate) fn init_compass_incompatibility(&mut self) -> usize {
         // Collect all compass cells
@@ -651,7 +651,7 @@ impl Solver {
             .filter_map(|cl| {
                 if let CellClue::Compass { cell, compass } = cl {
                     if self.grid.cell_exists[*cell] {
-                        return Some((*cell, compass.clone()));
+                        return Some((*cell, *compass));
                     }
                 }
                 None
@@ -831,11 +831,10 @@ impl Solver {
                     else {
                         continue;
                     };
-                    if self.curr_comp_id[*cb] == ci_a {
-                        if self.compass_cells_incompatible(*ca, pa, *cb, pb) {
+                    if self.curr_comp_id[*cb] == ci_a
+                        && self.compass_cells_incompatible(*ca, pa, *cb, pb) {
                             return Err(());
                         }
-                    }
                 }
             }
 
@@ -1210,7 +1209,7 @@ impl Solver {
                     let mut nlo = lo[y].saturating_sub(d).max(1);
                     let mut nhi = hi[y].saturating_add(d);
                     // The lower branch is empty below or above x's range.
-                    let low_branch_ok = hi[y] >= d + 1 && lo[x] <= hi[y] - d && hi[x] + d >= lo[y];
+                    let low_branch_ok = hi[y] > d && lo[x] <= hi[y] - d && hi[x] + d >= lo[y];
                     if !low_branch_ok {
                         nlo = nlo.max(lo[y] + d);
                     }
@@ -1624,7 +1623,7 @@ impl Solver {
 
             // If eff_max_area is small, verify piece count feasibility
             if self.eff_max_area != usize::MAX && self.eff_max_area > 0 {
-                let min_pieces = (region_size + self.eff_max_area - 1) / self.eff_max_area;
+                let min_pieces = region_size.div_ceil(self.eff_max_area);
                 let max_pieces = region_size / self.eff_min_area.max(1);
                 if max_pieces < min_pieces {
                     return Err(());
@@ -1827,12 +1826,12 @@ impl Solver {
 
         let n = compass
             .n
-            .or_else(|| if !has_north { Some(0) } else { None });
+            .or(if !has_north { Some(0) } else { None });
         let s = compass
             .s
-            .or_else(|| if !has_south { Some(0) } else { None });
-        let e = compass.e.or_else(|| if !has_east { Some(0) } else { None });
-        let w = compass.w.or_else(|| if !has_west { Some(0) } else { None });
+            .or(if !has_south { Some(0) } else { None });
+        let e = compass.e.or(if !has_east { Some(0) } else { None });
+        let w = compass.w.or(if !has_west { Some(0) } else { None });
 
         let nv = n.unwrap_or(0);
         let sv = s.unwrap_or(0);
@@ -1883,7 +1882,7 @@ impl Solver {
             .filter_map(|cl| {
                 if let CellClue::Compass { cell, compass } = cl {
                     if self.grid.cell_exists[*cell] {
-                        Some((*cell, compass.clone()))
+                        Some((*cell, *compass))
                     } else {
                         None
                     }
@@ -2266,7 +2265,7 @@ impl Solver {
     ) -> bool {
         // Record if current merged set is a valid placement
         if size >= min_a {
-            let satisfied = (0..4).all(|d| limits[d].map_or(true, |v| counts[d] == v));
+            let satisfied = (0..4).all(|d| limits[d].is_none_or(|v| counts[d] == v));
             if satisfied {
                 results.push(current_mask);
                 if results.len() >= max_placements {
@@ -2293,7 +2292,7 @@ impl Solver {
         ];
         let new_size = size + comp_sizes[v];
 
-        let exceeds = (0..4).any(|d| limits[d].map_or(false, |lim| new_counts[d] > lim));
+        let exceeds = (0..4).any(|d| limits[d].is_some_and(|lim| new_counts[d] > lim));
         if !exceeds && new_size <= max_a {
             let new_current = current_mask | v_bit;
             // Expand frontier: add adj of v that are not yet merged or excluded

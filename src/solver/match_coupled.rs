@@ -269,11 +269,11 @@ impl Solver {
                             let mut cur = Some(cell);
                             let mut parity = 0usize;
                             while let Some(u) = cur {
-                                cell_lit[u] = if parity % 2 == 0 { TRUE_LIT } else { FALSE_LIT };
+                                cell_lit[u] = if parity.is_multiple_of(2) { TRUE_LIT } else { FALSE_LIT };
                                 parity += 1;
                                 cur = fwd[u];
                             }
-                            if parity % 2 != 0 {
+                            if !parity.is_multiple_of(2) {
                                 bad = true;
                                 break;
                             }
@@ -293,14 +293,14 @@ impl Solver {
                         let mut cur = cell;
                         let mut parity = 0usize;
                         loop {
-                            cell_lit[cur] = if parity % 2 == 0 { v } else { -v };
+                            cell_lit[cur] = if parity.is_multiple_of(2) { v } else { -v };
                             parity += 1;
                             cur = fwd[cur].unwrap();
                             if cur == cell {
                                 break;
                             }
                         }
-                        if parity % 2 != 0 {
+                        if !parity.is_multiple_of(2) {
                             bad = true;
                             break;
                         }

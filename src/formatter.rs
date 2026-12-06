@@ -163,7 +163,7 @@ fn format_cell_clue(cl: &CellClue) -> String {
     match cl {
         CellClue::Area { value, .. } => value.to_string(),
         CellClue::Rose { symbol, .. } => {
-            format!("{}", (b'A' + *symbol as u8) as char)
+            format!("{}", (b'A' + *symbol) as char)
         }
         CellClue::Polyomino { shape, .. } => match shape_to_name(shape) {
             Some(name) => name.to_string(),

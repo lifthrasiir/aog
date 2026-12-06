@@ -31,7 +31,7 @@ struct Hybrid {
 }
 
 impl Hybrid {
-    fn row<'a>(v: &'a [u64], w: usize, p: usize) -> &'a [u64] {
+    fn row(v: &[u64], w: usize, p: usize) -> &[u64] {
         &v[p * w..(p + 1) * w]
     }
 

@@ -1,9 +1,9 @@
-/// Union-Find with XOR parity.
-///
-/// Tracks equivalence classes with a parity bit between elements.
-/// `par[i]` stores the XOR-parity from node `i` to its parent.
-/// A parity of 0 means "same group" and 1 means "different group"
-/// (e.g., same/different piece for cell-level UF, or Cut/Uncut for edge-level UF).
+//! Union-Find with XOR parity.
+//!
+//! Tracks equivalence classes with a parity bit between elements.
+//! `par[i]` stores the XOR-parity from node `i` to its parent.
+//! A parity of 0 means "same group" and 1 means "different group"
+//! (e.g., same/different piece for cell-level UF, or Cut/Uncut for edge-level UF).
 
 pub fn uf_find(parent: &[usize], par: &[u8], x: usize) -> (usize, u8) {
     let mut cur = x;
@@ -18,9 +18,9 @@ pub fn uf_find(parent: &[usize], par: &[u8], x: usize) -> (usize, u8) {
 /// Union c1 and c2 with parity rel (0=same, 1=different).
 /// Returns Ok(true) if newly merged, Ok(false) if already consistent, Err if contradiction.
 pub fn uf_union(
-    parent: &mut Vec<usize>,
-    rank: &mut Vec<u8>,
-    par: &mut Vec<u8>,
+    parent: &mut [usize],
+    rank: &mut [u8],
+    par: &mut [u8],
     c1: usize,
     c2: usize,
     rel: u8,

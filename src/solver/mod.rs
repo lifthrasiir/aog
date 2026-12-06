@@ -487,11 +487,10 @@ impl Solver {
         // Iterates until no more progress.
         if !self.puzzle.vertex_clues.is_empty() {
             let n_forced = self.probe_watchtower_vertex_configs();
-            if n_forced > 0 {
-                if self.propagate().is_err() {
+            if n_forced > 0
+                && self.propagate().is_err() {
                     return 0;
                 }
-            }
         }
 
         // Pre-compute compass clue indices for fast iteration during propagation.

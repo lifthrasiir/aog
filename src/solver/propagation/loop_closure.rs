@@ -69,7 +69,7 @@ impl Solver {
         // Odd-degree vertices are path endpoints; even means loop or empty
         let mut root_odd: Vec<u8> = vec![0; nv];
         for v in 0..nv {
-            if cd[v] == 0 || cd[v] % 2 == 0 {
+            if cd[v] == 0 || cd[v].is_multiple_of(2) {
                 continue;
             }
             let mut r = v;
@@ -277,11 +277,9 @@ impl Solver {
                 } else {
                     // cd[v] == 0: force all unknown edges to Uncut
                     let (vi, vj) = self.grid.vertex_pos(v);
-                    for maybe_e in self.grid.vertex_edges(vi, vj) {
-                        if let Some(e) = maybe_e {
-                            if self.edges[e] == EdgeState::Unknown {
-                                unks_to_force.push(e);
-                            }
+                    for e in self.grid.vertex_edges(vi, vj).into_iter().flatten() {
+                        if self.edges[e] == EdgeState::Unknown {
+                            unks_to_force.push(e);
                         }
                     }
                 }

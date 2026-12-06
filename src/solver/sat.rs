@@ -155,7 +155,7 @@ impl Solver {
                 let clause: Vec<i32> = sat.real.iter().map(|&e| sat.lit(e, !cut[e])).collect();
                 sat.solver.add_clause(clause);
             }
-            if rounds == 1 || rounds == 10 || rounds == 100 || rounds % 1000 == 0 {
+            if rounds == 1 || rounds == 10 || rounds == 100 || rounds.is_multiple_of(1000) {
                 tracing::debug!(
                     rounds,
                     secs = started.elapsed().as_secs_f64(),

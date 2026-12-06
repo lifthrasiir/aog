@@ -371,7 +371,7 @@ impl Solver {
                         .into_iter()
                         .enumerate()
                     {
-                        let is_cut = eid.map_or(true, |eid| {
+                        let is_cut = eid.is_none_or(|eid| {
                             let (c1, c2) = self.grid.edge_cells(eid);
                             !self.grid.cell_exists[c1]
                                 || !self.grid.cell_exists[c2]

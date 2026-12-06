@@ -132,7 +132,7 @@ impl Solver {
                         }
                         let ci = self.curr_comp_id[*cell];
                         if self.is_growing(ci) {
-                            return Some((*cell, compass.clone()));
+                            return Some((*cell, *compass));
                         }
                     }
                 }
@@ -274,7 +274,7 @@ impl Solver {
                             score -= 30;
                         }
 
-                        if dist >= 2 && dist <= 4 {
+                        if (2..=4).contains(&dist) {
                             score += 30;
                         } else if dist == 1 {
                             score += 15;
@@ -321,7 +321,7 @@ impl Solver {
         }
 
         // Sort by score descending, select independent pairs
-        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         let mut selected: Vec<(CellId, CellId)> = Vec::new();
         let mut used_compass: Vec<bool> = vec![false; n];

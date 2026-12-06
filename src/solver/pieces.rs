@@ -126,7 +126,7 @@ impl Solver {
                             .into_iter()
                             .enumerate()
                         {
-                            let is_cut = eid.map_or(true, |eid| {
+                            let is_cut = eid.is_none_or(|eid| {
                                 let (c1, c2) = self.grid.edge_cells(eid);
                                 let other = if c1 == cid { c2 } else { c1 };
                                 !self.grid.cell_exists[other]
@@ -449,7 +449,7 @@ impl Solver {
         mut dlx: Dlx,
         placements: Vec<Piece>,
         watchtower_verts: Vec<(Vec<CellId>, usize)>,
-        cell_to_piece: &mut Vec<usize>,
+        cell_to_piece: &mut [usize],
     ) {
         // Pre-compute edge constraint pairs: (cell1, cell2, kind)
         let edge_constraints: Vec<(CellId, CellId, EdgeClueKind)> = self
@@ -947,7 +947,7 @@ impl Solver {
                             }
                         }
                         let cnt = mask.count_ones();
-                        let ok = !(bricky && cnt == 4) && !(loopy && cnt == 3);
+                        let ok = !(bricky && cnt == 4 || loopy && cnt == 3);
                         if !ok {
                             let clause: Vec<i32> = vars
                                 .iter()

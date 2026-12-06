@@ -1040,20 +1040,17 @@ impl Solver {
                 EdgeClueKind::Gemini => {
                     let lim = if exact_a && exact_b {
                         top
-                    } else if exact_a {
-                        la.min(lb) + 1
-                    } else if exact_b {
+                    } else if exact_a || exact_b {
                         la.min(lb) + 1
                     } else {
                         la.min(lb)
                     };
                     for x in 2..=lim {
-                        if x <= la || exact_a {
-                            if x <= lb || exact_b {
+                        if (x <= la || exact_a)
+                            && (x <= lb || exact_b) {
                                 sat.count_clause_guarded(guards, &[(ca, x, false), (cb, x, true)]);
                                 sat.count_clause_guarded(guards, &[(cb, x, false), (ca, x, true)]);
                             }
-                        }
                     }
                 }
                 EdgeClueKind::Inequality { smaller_first } => {
@@ -1065,7 +1062,7 @@ impl Solver {
                     let llo = lo.len() as isize;
                     let lhi = hi.len() as isize;
                     for x in 1..=top {
-                        if (x <= llo || elo) && (x + 1 <= lhi || ehi) {
+                        if (x <= llo || elo) && (x < lhi || ehi) {
                             sat.count_clause_guarded(guards, &[(lo, x, false), (hi, x + 1, true)]);
                         }
                     }
@@ -1082,7 +1079,7 @@ impl Solver {
                         }
                         // a = x => b <= x - d or b >= x + d.
                         if (x < la || exact_a)
-                            && (x - d + 1 <= lb || exact_b)
+                            && (x - d < lb || exact_b)
                             && (x + d <= lb || exact_b)
                         {
                             sat.count_clause_guarded(
@@ -1097,7 +1094,7 @@ impl Solver {
                         }
                         // b = x => a <= x - d or a >= x + d.
                         if (x < lb || exact_b)
-                            && (x - d + 1 <= la || exact_a)
+                            && (x - d < la || exact_a)
                             && (x + d <= la || exact_a)
                         {
                             sat.count_clause_guarded(
