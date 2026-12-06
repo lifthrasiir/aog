@@ -775,6 +775,10 @@ impl Solver {
     pub(crate) fn get_grid(&self) -> &Grid {
         &self.grid
     }
+    #[cfg(test)]
+    pub(crate) fn get_crossbridges(&self) -> &[crate::types::Crossbridge] {
+        &self.puzzle.crossbridges
+    }
 
     /// Print a solution with a header, once the search is over.
     fn report_solution(&self, which: usize, edges: &[EdgeState], pieces: &[Piece]) {
@@ -789,7 +793,7 @@ impl Solver {
         println!("{}", header);
         print!(
             "{}",
-            crate::formatter::format_solution(&self.grid, edges, pieces)
+            crate::formatter::format_solution(&self.grid, &self.puzzle.crossbridges, edges, pieces)
         );
     }
 }

@@ -2,12 +2,22 @@ use crate::grid::Grid;
 use crate::parser::Parser;
 use crate::polyomino;
 use crate::types::{
-    BalanceKind, BridgeKind, CalipersKind, CellClue, CellId, Direction, EdgeClueKind, EdgeId,
-    EdgeState, PalisadeKind, Piece, VertexId,
+    BalanceKind, BridgeKind, CalipersKind, CellClue, CellId, Crossbridge, Direction, EdgeClueKind,
+    EdgeId, EdgeState, PalisadeKind, Piece, VertexId,
 };
 use std::collections::{HashMap, HashSet};
 
-pub fn format_solution(grid: &Grid, edges: &[EdgeState], pieces: &[Piece]) -> String {
+/// Draws the pieces with their cut edges. Crossbridges are drawn in place of
+/// their vertices as in the input, since bridged pieces need not be
+/// orthogonally connected.
+pub fn format_solution(
+    grid: &Grid,
+    bridges: &[Crossbridge],
+    edges: &[EdgeState],
+    pieces: &[Piece],
+) -> String {
+    let bridges: HashMap<VertexId, BridgeKind> =
+        bridges.iter().map(|b| (b.vertex, b.kind)).collect();
     let mut cell_piece = vec![0usize; grid.num_cells()];
     for (p, piece) in pieces.iter().enumerate() {
         for &c in &piece.cells {
@@ -19,14 +29,14 @@ pub fn format_solution(grid: &Grid, edges: &[EdgeState], pieces: &[Piece]) -> St
 
     for r in 0..grid.rows {
         if r == 0 {
-            border_row(grid, edges, &mut out, 0);
+            border_row(grid, &bridges, edges, &mut out, 0);
             out.push('\n');
         }
 
         cell_row(grid, edges, &cell_piece, &mut out, r);
         out.push('\n');
 
-        border_row(grid, edges, &mut out, r + 1);
+        border_row(grid, &bridges, edges, &mut out, r + 1);
         out.push('\n');
     }
 
@@ -76,13 +86,23 @@ fn v_separator(grid: &Grid, edges: &[EdgeState], r: usize, left_c: usize) -> cha
     }
 }
 
-fn border_row(grid: &Grid, edges: &[EdgeState], out: &mut String, vertex_row: usize) {
+fn border_row(
+    grid: &Grid,
+    bridges: &HashMap<VertexId, BridgeKind>,
+    edges: &[EdgeState],
+    out: &mut String,
+    vertex_row: usize,
+) {
     for c in 0..grid.cols {
-        out.push(if should_draw_plus(grid, vertex_row, c) {
-            '+'
-        } else {
-            ' '
-        });
+        out.push(
+            if let Some(&kind) = bridges.get(&grid.vertex(vertex_row, c)) {
+                bridge_char(kind)
+            } else if should_draw_plus(grid, vertex_row, c) {
+                '+'
+            } else {
+                ' '
+            },
+        );
         out.push_str(h_segment(grid, edges, vertex_row, c));
     }
     out.push(if should_draw_plus(grid, vertex_row, grid.cols) {
@@ -90,6 +110,14 @@ fn border_row(grid: &Grid, edges: &[EdgeState], out: &mut String, vertex_row: us
     } else {
         ' '
     });
+}
+
+fn bridge_char(kind: BridgeKind) -> char {
+    match kind {
+        BridgeKind::Slash => '/',
+        BridgeKind::Backslash => '\\',
+        BridgeKind::Both => 'X',
+    }
 }
 
 fn cell_row(grid: &Grid, edges: &[EdgeState], cell_piece: &[usize], out: &mut String, r: usize) {

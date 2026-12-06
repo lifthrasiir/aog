@@ -179,7 +179,12 @@ mod tests {
         let output = if count == 0 {
             "No solution".to_string()
         } else {
-            formatter::format_solution(s.get_grid(), s.get_best_edges(), s.get_best_pieces())
+            formatter::format_solution(
+                s.get_grid(),
+                s.get_crossbridges(),
+                s.get_best_edges(),
+                s.get_best_pieces(),
+            )
         };
         (count, output)
     }
@@ -410,11 +415,13 @@ shape bank T L
                     (
                         formatter::format_solution(
                             s.get_grid(),
+                            s.get_crossbridges(),
                             s.get_first_edges(),
                             s.get_first_pieces(),
                         ),
                         formatter::format_solution(
                             s.get_grid(),
+                            s.get_crossbridges(),
                             s.get_best_edges(),
                             s.get_best_pieces(),
                         ),
