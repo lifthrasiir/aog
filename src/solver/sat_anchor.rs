@@ -1249,18 +1249,57 @@ impl Solver {
             if comps.len() <= 1 {
                 continue;
             }
-            let rim = |cells: &[CellId]| -> Vec<i32> {
-                let mut lits: Vec<i32> = cells
-                    .iter()
-                    .flat_map(|&c| self.sat_links(c))
-                    .filter(|&o| !sel[o] && sat.member[k][o] != 0)
-                    .map(|o| sat.member[k][o])
-                    .collect();
-                lits.sort_unstable();
-                lits.dedup();
+            // Cells that may join anchor k: paths are confined to them.
+            let open = |c: CellId| sat.member[k][c] != 0;
+            // A minimal separator between `inner` and `outer` (selected cell
+            // sets with no selected path between them): the unselected rim
+            // cells of `inner` next to what `outer` reaches without
+            // crossing that rim. Any path from `outer` to `inner` meets the
+            // rim first at such a cell, so a clause over them is valid, and
+            // shorter than one over the whole rim.
+            let separator = |inner: &[CellId], outer: &[CellId]| -> Vec<i32> {
+                let mut mark = vec![0u8; n]; // 1: inner, 2: rim, 3: reached, 4: used
+                for &c in inner {
+                    mark[c] = 1;
+                }
+                for &c in inner {
+                    for o in self.sat_links(c) {
+                        if mark[o] == 0 && !sel[o] && open(o) {
+                            mark[o] = 2;
+                        }
+                    }
+                }
+                let mut list: Vec<CellId> = Vec::new();
+                for &c in outer {
+                    if mark[c] == 0 {
+                        mark[c] = 3;
+                        list.push(c);
+                    }
+                }
+                let mut i = 0;
+                let mut lits: Vec<i32> = Vec::new();
+                while i < list.len() {
+                    let c = list[i];
+                    i += 1;
+                    for o in self.sat_links(c) {
+                        if !open(o) {
+                            continue;
+                        }
+                        match mark[o] {
+                            0 => {
+                                mark[o] = 3;
+                                list.push(o);
+                            }
+                            2 => {
+                                mark[o] = 4;
+                                lits.push(sat.member[k][o]);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 lits
             };
-            let home_rim = rim(&comps[0]);
             tracing::debug!(
                 anchor = k,
                 cell = ?self.grid.cell_pos(sat.anchors[k]),
@@ -1270,7 +1309,8 @@ impl Solver {
                 "sat anchor disconnected"
             );
             for cells in &comps[1..] {
-                let own_rim = rim(cells);
+                let own_rim = separator(cells, &comps[0]);
+                let home_rim = separator(&comps[0], cells);
                 for &c in cells {
                     let y = sat.member[k][c];
                     for r in [&own_rim, &home_rim] {
