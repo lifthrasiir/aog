@@ -1,7 +1,6 @@
 use crate::grid::Grid;
 use crate::types::{Piece, Shape};
-use std::collections::{BTreeMap, HashSet};
-use std::sync::LazyLock;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rotation {
@@ -106,32 +105,33 @@ pub fn parse_shape(lines: &[&str]) -> Shape {
     make_shape(&cells)
 }
 
-static NAMED_SHAPES: LazyLock<BTreeMap<&'static str, Vec<(i32, i32)>>> = LazyLock::new(|| {
-    let mut m = BTreeMap::new();
+type NamedShape = (&'static str, &'static [(i32, i32)]);
+
+static NAMED_SHAPES: &[NamedShape] = &[
     // Monomino
     // []
-    m.insert("o", vec![(0, 0)]);
+    ("o", &[(0, 0)]),
     // Domino
     // [][]
-    m.insert("oo", vec![(0, 0), (0, 1)]);
+    ("oo", &[(0, 0), (0, 1)]),
     // Triominoes
     // [][][]    []
     //           [][]
     // ooo       8o
-    m.insert("ooo", vec![(0, 0), (0, 1), (0, 2)]);
-    m.insert("8o", vec![(0, 0), (1, 0), (1, 1)]);
+    ("ooo", &[(0, 0), (0, 1), (0, 2)]),
+    ("8o", &[(0, 0), (1, 0), (1, 1)]),
     // Tetrominoes
     //                           []  []
     //           [][]  [][][]    []  []      [][]  [][]
     // [][][][]  [][]    []    [][]  [][]  [][]      [][]
     // I         O     T       J  =  L     S   =   Z
-    m.insert("I", vec![(0, 0), (0, 1), (0, 2), (0, 3)]);
-    m.insert("O", vec![(0, 0), (0, 1), (1, 0), (1, 1)]);
-    m.insert("T", vec![(0, 0), (0, 1), (0, 2), (1, 1)]);
-    m.insert("S", vec![(0, 1), (0, 2), (1, 0), (1, 1)]);
-    m.insert("Z", vec![(0, 0), (0, 1), (1, 1), (1, 2)]);
-    m.insert("L", vec![(0, 0), (1, 0), (2, 0), (2, 1)]);
-    m.insert("J", vec![(0, 0), (0, 1), (1, 0), (2, 0)]);
+    ("I", &[(0, 0), (0, 1), (0, 2), (0, 3)]),
+    ("O", &[(0, 0), (0, 1), (1, 0), (1, 1)]),
+    ("T", &[(0, 0), (0, 1), (0, 2), (1, 1)]),
+    ("S", &[(0, 1), (0, 2), (1, 0), (1, 1)]),
+    ("Z", &[(0, 0), (0, 1), (1, 1), (1, 2)]),
+    ("L", &[(0, 0), (1, 0), (2, 0), (2, 1)]),
+    ("J", &[(0, 0), (0, 1), (1, 0), (2, 0)]),
     // Pentominoes
     //         []          []
     //         []  []      []                                                  []
@@ -139,24 +139,36 @@ static NAMED_SHAPES: LazyLock<BTreeMap<&'static str, Vec<(i32, i32)>>> = LazyLoc
     // [][]    []  []    [][]  [][]    []    []  []  []      [][]    [][][]    []    []
     //   []    []  [][]  []    []      []    [][][]  [][][]    [][]    []      []    [][]
     // F       II  LL    N     P     TT      U       V       W       X       Y     ZZ
-    m.insert("F", vec![(0, 1), (0, 2), (1, 0), (1, 1), (2, 1)]);
-    m.insert("P", vec![(0, 0), (0, 1), (1, 0), (1, 1), (2, 0)]);
-    m.insert("N", vec![(0, 0), (1, 0), (1, 1), (2, 1), (3, 1)]);
-    m.insert("U", vec![(0, 0), (0, 2), (1, 0), (1, 1), (1, 2)]);
-    m.insert("V", vec![(0, 0), (1, 0), (2, 0), (2, 1), (2, 2)]);
-    m.insert("W", vec![(0, 0), (1, 0), (1, 1), (2, 1), (2, 2)]);
-    m.insert("X", vec![(0, 1), (1, 0), (1, 1), (1, 2), (2, 1)]);
-    m.insert("Y", vec![(0, 1), (1, 0), (1, 1), (2, 1), (3, 1)]);
+    ("F", &[(0, 1), (0, 2), (1, 0), (1, 1), (2, 1)]),
+    ("P", &[(0, 0), (0, 1), (1, 0), (1, 1), (2, 0)]),
+    ("N", &[(0, 0), (1, 0), (1, 1), (2, 1), (3, 1)]),
+    ("U", &[(0, 0), (0, 2), (1, 0), (1, 1), (1, 2)]),
+    ("V", &[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2)]),
+    ("W", &[(0, 0), (1, 0), (1, 1), (2, 1), (2, 2)]),
+    ("X", &[(0, 1), (1, 0), (1, 1), (1, 2), (2, 1)]),
+    ("Y", &[(0, 1), (1, 0), (1, 1), (2, 1), (3, 1)]),
     // Pentominoes sharing names with tetrominoes
-    m.insert("II", vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)]);
-    m.insert("LL", vec![(0, 0), (1, 0), (2, 0), (3, 0), (3, 1)]);
-    m.insert("TT", vec![(0, 0), (0, 1), (0, 2), (1, 1), (2, 1)]);
-    m.insert("ZZ", vec![(0, 0), (0, 1), (1, 1), (2, 1), (2, 2)]);
-    m
-});
+    ("II", &[(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)]),
+    ("LL", &[(0, 0), (1, 0), (2, 0), (3, 0), (3, 1)]),
+    ("TT", &[(0, 0), (0, 1), (0, 2), (1, 1), (2, 1)]),
+    ("ZZ", &[(0, 0), (0, 1), (1, 1), (2, 1), (2, 2)]),
+];
 
 pub fn get_named_shape(name: &str) -> Option<Shape> {
-    NAMED_SHAPES.get(name).map(|cells| make_shape(cells))
+    NAMED_SHAPES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, cells)| make_shape(cells))
+}
+
+/// The name of the given shape (up to rotation and reflection), if it has
+/// one; the first of the listed aliases wins (S over Z, L over J).
+pub fn shape_name(shape: &Shape) -> Option<&'static str> {
+    let target = canonical(shape);
+    NAMED_SHAPES
+        .iter()
+        .find(|(_, cells)| canonical(&make_shape(cells)) == target)
+        .map(|(name, _)| *name)
 }
 
 /// Enumerate all distinct free polyominoes of size n.

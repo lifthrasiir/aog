@@ -135,22 +135,6 @@ fn cell_pos_str(grid: &Grid, cid: CellId) -> String {
     format!("{}{}", (b'a' + r as u8) as char, c + 1)
 }
 
-fn shape_to_name(shape: &crate::types::Shape) -> Option<&'static str> {
-    let canon = polyomino::canonical(shape);
-    let names = [
-        "o", "oo", "ooo", "8o", "I", "O", "T", "S", "Z", "L", "J", "F", "P", "N", "U", "V",
-        "W", "X", "Y", "II", "LL", "TT", "ZZ",
-    ];
-    for &name in &names {
-        if let Some(named) = polyomino::get_named_shape(name) {
-            if canon == polyomino::canonical(&named) {
-                return Some(name);
-            }
-        }
-    }
-    None
-}
-
 fn shape_to_grid(shape: &crate::types::Shape) -> String {
     let mut rows = vec![vec!['.'; shape.width as usize]; shape.height as usize];
     for &(r, c) in &shape.cells {
@@ -165,7 +149,7 @@ fn format_cell_clue(cl: &CellClue) -> String {
         CellClue::Rose { symbol, .. } => {
             format!("{}", (b'A' + *symbol) as char)
         }
-        CellClue::Polyomino { shape, .. } => match shape_to_name(shape) {
+        CellClue::Polyomino { shape, .. } => match polyomino::shape_name(shape) {
             Some(name) => name.to_string(),
             None => shape_to_grid(shape),
         },
@@ -420,7 +404,7 @@ pub fn format_parse_output(parser: &Parser) -> String {
         let mut parts: Vec<String> = Vec::new();
         let mut grid_shapes: Vec<String> = Vec::new();
         for shape in &r.shape_bank {
-            match shape_to_name(shape) {
+            match polyomino::shape_name(shape) {
                 Some(name) => parts.push(name.to_string()),
                 None => grid_shapes.push(shape_to_grid(shape)),
             }

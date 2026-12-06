@@ -8,12 +8,12 @@ mod formatter;
 mod grid;
 mod parser;
 mod polyomino;
+mod puz;
 mod solver;
 mod types;
 mod uf;
 
-use std::fs::File;
-use std::io::BufReader;
+use std::io::Read;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -29,35 +29,68 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 3 {
-        eprintln!("Usage: aog [--parse | --solution-kill] [filename]");
+        eprintln!("Usage: aog [--parse | --solution-kill | --convert] [filename]");
         return ExitCode::from(1);
     }
 
     let mut use_parse = false;
     let mut use_solution_kill = false;
+    let mut use_convert = false;
     if args.len() > 1 {
         if args[1] == "--parse" {
             use_parse = true;
         } else if args[1] == "--solution-kill" {
             use_solution_kill = true;
+        } else if args[1] == "--convert" {
+            use_convert = true;
         }
     }
-    let filename_idx = if use_parse || use_solution_kill { 2 } else { 1 };
+    let filename_idx = if use_parse || use_solution_kill || use_convert {
+        2
+    } else {
+        1
+    };
 
-    let reader: Box<dyn std::io::BufRead> = if args.len() > filename_idx {
-        let file = match File::open(&args[filename_idx]) {
-            Ok(f) => f,
+    let (name, mut input) = if args.len() > filename_idx {
+        let path = &args[filename_idx];
+        match std::fs::read(path) {
+            Ok(bytes) => (Some(path.as_str()), bytes),
             Err(e) => {
-                eprintln!("Failed to open '{}': {e}", args[filename_idx]);
+                eprintln!("Failed to open '{path}': {e}");
                 return ExitCode::from(1);
             }
-        };
-        Box::new(BufReader::new(file))
+        }
     } else {
-        Box::new(BufReader::new(std::io::stdin().lock()))
+        let mut bytes = Vec::new();
+        if let Err(e) = std::io::stdin().lock().read_to_end(&mut bytes) {
+            eprintln!("Failed to read stdin: {e}");
+            return ExitCode::from(1);
+        }
+        (None, bytes)
     };
+    // The game's native format (.puz, or a workshop `puzzle` file without an
+    // extension) is converted into the text format first.
+    let is_puz_name = name.is_some_and(|n| {
+        std::path::Path::new(n)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("puz"))
+    });
+    if is_puz_name || puz::looks_like_puz(&input) {
+        match puz::convert(&puz::latin1(&input), name.unwrap_or("<stdin>")) {
+            Ok(text) => input = text.into_bytes(),
+            Err(e) => {
+                eprintln!("Failed to parse input: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    if use_convert {
+        // Print the input in the text format (a no-op for text input).
+        print!("{}", String::from_utf8_lossy(&input));
+        return ExitCode::SUCCESS;
+    }
     let mut p = parser::Parser::new();
-    if let Err(e) = p.parse(reader) {
+    if let Err(e) = p.parse(input.as_slice()) {
         eprintln!("Failed to parse input: {e}");
         return ExitCode::from(1);
     }
