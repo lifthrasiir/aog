@@ -378,10 +378,9 @@ impl Solver {
                     }
                     let ci1 = self.curr_comp_id[c1];
                     let ci2 = self.curr_comp_id[c2];
-                    if ci1 != ci2
-                        && !self.set_edge(e, EdgeState::Cut) {
-                            return Err(());
-                        }
+                    if ci1 != ci2 && !self.set_edge(e, EdgeState::Cut) {
+                        return Err(());
+                    }
                 }
             }
         }
@@ -832,9 +831,10 @@ impl Solver {
                         continue;
                     };
                     if self.curr_comp_id[*cb] == ci_a
-                        && self.compass_cells_incompatible(*ca, pa, *cb, pb) {
-                            return Err(());
-                        }
+                        && self.compass_cells_incompatible(*ca, pa, *cb, pb)
+                    {
+                        return Err(());
+                    }
                 }
             }
 
@@ -1824,12 +1824,8 @@ impl Solver {
             }
         }
 
-        let n = compass
-            .n
-            .or(if !has_north { Some(0) } else { None });
-        let s = compass
-            .s
-            .or(if !has_south { Some(0) } else { None });
+        let n = compass.n.or(if !has_north { Some(0) } else { None });
+        let s = compass.s.or(if !has_south { Some(0) } else { None });
         let e = compass.e.or(if !has_east { Some(0) } else { None });
         let w = compass.w.or(if !has_west { Some(0) } else { None });
 

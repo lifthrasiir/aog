@@ -140,14 +140,9 @@ impl Solver {
                 _ => 0,
             })
             .sum();
-        let all_fixed_area = self
-            .puzzle
-            .cell_clues
-            .iter()
-            .enumerate()
-            .all(|(i, cl)| {
-                !cp.enumerated[i] || matches!(cl, CellClue::Area { .. } | CellClue::Polyomino { .. })
-            });
+        let all_fixed_area = self.puzzle.cell_clues.iter().enumerate().all(|(i, cl)| {
+            !cp.enumerated[i] || matches!(cl, CellClue::Area { .. } | CellClue::Polyomino { .. })
+        });
         if exclusive && all_fixed_area && clue_area == self.total_cells {
             tracing::info!(placements = cp.placements.len(), "clue exact cover");
             self.solve_clue_exact_cover(&cp.placements, &dense, nc);
@@ -177,8 +172,7 @@ impl Solver {
                 for eid in self.grid.cell_edges(c).into_iter().flatten() {
                     let (c1, c2) = self.grid.edge_cells(eid);
                     let o = if c1 == c { c2 } else { c1 };
-                    if self.grid.cell_exists[o] && h.bits[p * words + o / 64] >> (o % 64) & 1 == 0
-                    {
+                    if self.grid.cell_exists[o] && h.bits[p * words + o / 64] >> (o % 64) & 1 == 0 {
                         h.halo[p * words + o / 64] |= 1 << (o % 64);
                     }
                 }
@@ -371,7 +365,10 @@ impl Solver {
             return false;
         }
         if cp.placements.len() > Self::SOLITUDE_COVER_MAX_ROWS {
-            tracing::info!(placements = cp.placements.len(), "solitude cover: too many placements");
+            tracing::info!(
+                placements = cp.placements.len(),
+                "solitude cover: too many placements"
+            );
             return false;
         }
         let dense: Vec<usize> = (0..cp.enumerated.len()).collect();

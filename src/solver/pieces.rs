@@ -661,34 +661,33 @@ impl Solver {
         let pvar = |i: usize| (i + 1) as i32;
 
         // Sequential-counter at-most-one helper (3k clauses, O(k) vars).
-        let add_amo = |solver: &mut cadical::Solver<super::sat::StopFlag>,
-                       top: &mut i32,
-                       lits: &[i32]| {
-            if lits.len() <= 1 {
-                return;
-            }
-            if lits.len() <= 4 {
-                for i in 0..lits.len() {
-                    for j in (i + 1)..lits.len() {
-                        solver.add_clause([-lits[i], -lits[j]]);
-                    }
+        let add_amo =
+            |solver: &mut cadical::Solver<super::sat::StopFlag>, top: &mut i32, lits: &[i32]| {
+                if lits.len() <= 1 {
+                    return;
                 }
-                return;
-            }
-            let k = lits.len();
-            let mut s = Vec::with_capacity(k - 1);
-            for _ in 0..(k - 1) {
-                *top += 1;
-                s.push(*top);
-            }
-            solver.add_clause([-lits[0], s[0]]);
-            for i in 1..(k - 1) {
-                solver.add_clause([-lits[i], s[i]]);
-                solver.add_clause([-s[i - 1], s[i]]);
-                solver.add_clause([-lits[i], -s[i - 1]]);
-            }
-            solver.add_clause([-lits[k - 1], -s[k - 2]]);
-        };
+                if lits.len() <= 4 {
+                    for i in 0..lits.len() {
+                        for j in (i + 1)..lits.len() {
+                            solver.add_clause([-lits[i], -lits[j]]);
+                        }
+                    }
+                    return;
+                }
+                let k = lits.len();
+                let mut s = Vec::with_capacity(k - 1);
+                for _ in 0..(k - 1) {
+                    *top += 1;
+                    s.push(*top);
+                }
+                solver.add_clause([-lits[0], s[0]]);
+                for i in 1..(k - 1) {
+                    solver.add_clause([-lits[i], s[i]]);
+                    solver.add_clause([-s[i - 1], s[i]]);
+                    solver.add_clause([-lits[i], -s[i - 1]]);
+                }
+                solver.add_clause([-lits[k - 1], -s[k - 2]]);
+            };
 
         // Map each existing cell to placements covering it.
         let mut cell_covers: Vec<Vec<usize>> = vec![Vec::new(); n];

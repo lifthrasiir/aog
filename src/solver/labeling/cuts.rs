@@ -73,7 +73,12 @@ impl Labeling {
     /// within one of saturation on the initial domains; None without rose.
     pub(super) fn find_cuts(&self, dom: &[u64]) -> Option<Cuts> {
         let n = dom.len();
-        let gems: Vec<CellId> = self.cells.iter().copied().filter(|&c| self.sym[c] != u8::MAX).collect();
+        let gems: Vec<CellId> = self
+            .cells
+            .iter()
+            .copied()
+            .filter(|&c| self.sym[c] != u8::MAX)
+            .collect();
         if gems.is_empty() {
             return None;
         }
@@ -120,8 +125,17 @@ impl Labeling {
                         count[self.sym[c] as usize] += 1;
                     }
                     let syms = src.iter().fold(0u8, |m, &c| m | 1 << self.sym[c]);
-                    let sinks = gems.iter().copied().filter(|&c| syms >> self.sym[c] & 1 == 0).collect();
-                    let set = CutSet { src, syms, max_same: *count.iter().max().unwrap(), sinks };
+                    let sinks = gems
+                        .iter()
+                        .copied()
+                        .filter(|&c| syms >> self.sym[c] & 1 == 0)
+                        .collect();
+                    let set = CutSet {
+                        src,
+                        syms,
+                        max_same: *count.iter().max().unwrap(),
+                        sinks,
+                    };
                     let ev = self.eval_cut(&cuts.flow, dom, &set, true);
                     if ev.need >= 2 && ev.flow <= ev.need + 1 {
                         cuts.sets.push(set);
@@ -137,18 +151,30 @@ impl Labeling {
             .filter(|&i| is_area(i))
             .filter(|&i| {
                 !(0..sets.len()).any(|j| {
-                    is_area(j) && sets[j].src.len() > sets[i].src.len() && sets[i].src.iter().all(|c| sets[j].src.contains(c))
+                    is_area(j)
+                        && sets[j].src.len() > sets[i].src.len()
+                        && sets[i].src.iter().all(|c| sets[j].src.contains(c))
                 })
             })
             .collect();
         areas.sort_by_key(|&i| std::cmp::Reverse(sets[i].src.len()));
         cuts.areas = areas;
         *cuts.activity.borrow_mut() = vec![(0, 0); cuts.sets.len()];
-        tracing::info!(sets = cuts.sets.len(), areas = cuts.areas.len(), "labeling cut sets");
+        tracing::info!(
+            sets = cuts.sets.len(),
+            areas = cuts.areas.len(),
+            "labeling cut sets"
+        );
         Some(cuts)
     }
 
-    fn eval_cut(&self, flow: &std::cell::RefCell<VFlow>, dom: &[u64], cs: &CutSet, want_closed: bool) -> CutEval {
+    fn eval_cut(
+        &self,
+        flow: &std::cell::RefCell<VFlow>,
+        dom: &[u64],
+        cs: &CutSet,
+        want_closed: bool,
+    ) -> CutEval {
         let mut fl = flow.borrow_mut();
         let fl = &mut *fl;
         let lmask = cs.src.iter().fold(0u64, |m, &c| m | dom[c]);
@@ -192,7 +218,14 @@ impl Labeling {
             fl.sink[c] = true;
         }
         let flow = fl.run(&self.adj, &cs.src, need);
-        let mut ev = CutEval { need, flow, labels: 0, cut: Vec::new(), inside: Vec::new(), closed: false };
+        let mut ev = CutEval {
+            need,
+            flow,
+            labels: 0,
+            cut: Vec::new(),
+            inside: Vec::new(),
+            closed: false,
+        };
         if flow <= need {
             // The last search failed: `reached` is the residual reach.
             if want_closed {
@@ -217,7 +250,15 @@ impl Labeling {
     }
 
     /// Exactly `need` pieces touch src, each through its own cut cell.
-    fn saturated(&self, fl: &VFlow, dom: &[u64], cs: &CutSet, lmask: u64, must: u64, ev: &mut CutEval) {
+    fn saturated(
+        &self,
+        fl: &VFlow,
+        dom: &[u64],
+        cs: &CutSet,
+        lmask: u64,
+        must: u64,
+        ev: &mut CutEval,
+    ) {
         let need = ev.need;
         let mut labels = lmask;
         if must.count_ones() as usize == need {
@@ -255,7 +296,10 @@ impl Labeling {
         }
         // Cells behind the cut, if no other piece can get in: sealed in the
         // full graph (no gem of the missing symbols is in there).
-        if inside.iter().all(|&c| self.adj[c].iter().all(|&o| side[o] || in_cut[o])) {
+        if inside
+            .iter()
+            .all(|&c| self.adj[c].iter().all(|&o| side[o] || in_cut[o]))
+        {
             ev.inside = inside;
         }
     }
@@ -302,7 +346,11 @@ impl Labeling {
 
     /// Where does a label take one symbol: inside an area or outside it?
     /// Returns (label, candidates inside, candidates outside).
-    pub(super) fn area_branch(&self, cuts: &Cuts, dom: &[u64]) -> Option<(usize, Vec<CellId>, Vec<CellId>)> {
+    pub(super) fn area_branch(
+        &self,
+        cuts: &Cuts,
+        dom: &[u64],
+    ) -> Option<(usize, Vec<CellId>, Vec<CellId>)> {
         for &i in &cuts.areas {
             let cs = &cuts.sets[i];
             for s in 0..8 {

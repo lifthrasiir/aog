@@ -1177,16 +1177,14 @@ impl Solver {
                     let diff = x.area.abs_diff(y.area);
                     if diff != value {
                         if x.area > y.area + value {
-                            let mut clause =
-                                self.sat_subtree_cut(sat, cut, a, y.area + value + 1);
+                            let mut clause = self.sat_subtree_cut(sat, cut, a, y.area + value + 1);
                             clause.extend(self.sat_boundary_uncut(sat, &parts.cells[q], &parts.of));
                             clause.sort_unstable();
                             clause.dedup();
                             sat.solver.add_clause(clause);
                             extra_clauses += 1;
                         } else if y.area > x.area + value {
-                            let mut clause =
-                                self.sat_subtree_cut(sat, cut, b, x.area + value + 1);
+                            let mut clause = self.sat_subtree_cut(sat, cut, b, x.area + value + 1);
                             clause.extend(self.sat_boundary_uncut(sat, &parts.cells[p], &parts.of));
                             clause.sort_unstable();
                             clause.dedup();
@@ -1201,14 +1199,20 @@ impl Solver {
                                 self.sat_boundary_uncut(sat, &parts.cells[p], &parts.of);
                             clause.extend(self.sat_boundary_uncut(sat, &parts.cells[q], &parts.of));
                             if x.area >= self.eff_min_area + value {
-                                clause.extend(
-                                    self.sat_subtree_cut(sat, cut, b, x.area - value + 1),
-                                );
+                                clause.extend(self.sat_subtree_cut(
+                                    sat,
+                                    cut,
+                                    b,
+                                    x.area - value + 1,
+                                ));
                             }
                             if y.area >= self.eff_min_area + value {
-                                clause.extend(
-                                    self.sat_subtree_cut(sat, cut, a, y.area - value + 1),
-                                );
+                                clause.extend(self.sat_subtree_cut(
+                                    sat,
+                                    cut,
+                                    a,
+                                    y.area - value + 1,
+                                ));
                             }
                             clause.sort_unstable();
                             clause.dedup();

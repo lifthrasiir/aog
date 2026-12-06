@@ -151,7 +151,10 @@ impl Solver {
 
         let n = self.grid.num_cells();
         let existing_cells: Vec<CellId> = (0..n).filter(|&c| self.grid.cell_exists[c]).collect();
-        if existing_cells.iter().any(|&c| !self.cell_fits_area(c, target)) {
+        if existing_cells
+            .iter()
+            .any(|&c| !self.cell_fits_area(c, target))
+        {
             return;
         }
 
@@ -199,7 +202,8 @@ impl Solver {
         let (a1r, a1c) = self.grid.cell_pos(anchor1);
         let (a1r, a1c) = (a1r as i32, a1c as i32);
 
-        let mut pos_to_cell: HashMap<(i32, i32), CellId> = HashMap::with_capacity(existing_cells.len());
+        let mut pos_to_cell: HashMap<(i32, i32), CellId> =
+            HashMap::with_capacity(existing_cells.len());
         for &cell in &existing_cells {
             let (r, c) = self.grid.cell_pos(cell);
             pos_to_cell.insert((r as i32, c as i32), cell);
@@ -269,7 +273,11 @@ impl Solver {
                             let mut cur = Some(cell);
                             let mut parity = 0usize;
                             while let Some(u) = cur {
-                                cell_lit[u] = if parity.is_multiple_of(2) { TRUE_LIT } else { FALSE_LIT };
+                                cell_lit[u] = if parity.is_multiple_of(2) {
+                                    TRUE_LIT
+                                } else {
+                                    FALSE_LIT
+                                };
                                 parity += 1;
                                 cur = fwd[u];
                             }
@@ -310,10 +318,7 @@ impl Solver {
                     }
 
                     // Quick static check on rose pairs, solitude, and decided edges.
-                    if rose_pairs
-                        .iter()
-                        .any(|&(a, b)| cell_lit[a] == cell_lit[b])
-                    {
+                    if rose_pairs.iter().any(|&(a, b)| cell_lit[a] == cell_lit[b]) {
                         continue;
                     }
                     if let Some((a, b)) = solitude_pair {
@@ -480,13 +485,15 @@ impl Solver {
                                     let clause: Vec<i32> = vars
                                         .iter()
                                         .enumerate()
-                                        .map(|(i, &(_, l))| {
-                                            if assign >> i & 1 != 0 {
-                                                neg(l)
-                                            } else {
-                                                l
-                                            }
-                                        })
+                                        .map(
+                                            |(i, &(_, l))| {
+                                                if assign >> i & 1 != 0 {
+                                                    neg(l)
+                                                } else {
+                                                    l
+                                                }
+                                            },
+                                        )
                                         .collect();
                                     add_clause(&mut solver, &mut unsat, &clause);
                                 }
@@ -532,20 +539,21 @@ impl Solver {
                                             }
                                         }
                                         let cnt = mask.count_ones();
-                                        let ok =
-                                            cnt != 1 && !(bricky && cnt == 4) && !(loopy && cnt == 3);
+                                        let ok = cnt != 1
+                                            && !(bricky && cnt == 4)
+                                            && !(loopy && cnt == 3);
                                         if !ok {
-                                            let clause: Vec<i32> = vars
-                                                .iter()
-                                                .enumerate()
-                                                .map(|(k, &(_, l))| {
-                                                    if assign >> k & 1 != 0 {
-                                                        neg(l)
-                                                    } else {
-                                                        l
-                                                    }
-                                                })
-                                                .collect();
+                                            let clause: Vec<i32> =
+                                                vars.iter()
+                                                    .enumerate()
+                                                    .map(|(k, &(_, l))| {
+                                                        if assign >> k & 1 != 0 {
+                                                            neg(l)
+                                                        } else {
+                                                            l
+                                                        }
+                                                    })
+                                                    .collect();
                                             add_clause(&mut solver, &mut unsat, &clause);
                                         }
                                     }
@@ -671,13 +679,7 @@ impl Solver {
 
                         // Exclude this cycle assignment to look for another solution.
                         let block: Vec<i32> = (1..=num_cycles)
-                            .map(|v| {
-                                if cycle_vals[(v - 1) as usize] {
-                                    -v
-                                } else {
-                                    v
-                                }
-                            })
+                            .map(|v| if cycle_vals[(v - 1) as usize] { -v } else { v })
                             .collect();
                         solver.add_clause(block);
                     }

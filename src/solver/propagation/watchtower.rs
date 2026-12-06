@@ -954,7 +954,10 @@ mod tests {
 
         let result = s.propagate_watchtower();
         assert!(result.is_ok());
-        assert!(!result.unwrap(), "value=2 cycle should not force Uncut (double-touching possible)");
+        assert!(
+            !result.unwrap(),
+            "value=2 cycle should not force Uncut (double-touching possible)"
+        );
     }
 
     #[test]

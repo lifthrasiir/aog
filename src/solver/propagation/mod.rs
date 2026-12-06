@@ -12,8 +12,8 @@ mod shape;
 mod watchtower;
 
 use super::Solver;
-pub(crate) use placements::ClueTable;
 use crate::types::*;
+pub(crate) use placements::ClueTable;
 
 /// State and reusable buffers used exclusively within the propagation subsystem.
 #[derive(Clone)]
@@ -194,12 +194,21 @@ impl Solver {
             run_prop!(
                 "dual_conn",
                 self.comps_fresh()
-                    && self.rose_bits_all != 0 && self.prop.exact_piece_count.is_some_and(|p| p >= 2),
+                    && self.rose_bits_all != 0
+                    && self.prop.exact_piece_count.is_some_and(|p| p >= 2),
                 self.propagate_dual_connectivity()
             );
             run_prop!("rose_parity", self.comps_fresh(), self.propagate_parity());
-            run_prop!("rose_sep", self.comps_fresh(), self.propagate_rose_separation());
-            run_prop!("rose_phase3", self.comps_fresh(), self.propagate_rose_phase3());
+            run_prop!(
+                "rose_sep",
+                self.comps_fresh(),
+                self.propagate_rose_separation()
+            );
+            run_prop!(
+                "rose_phase3",
+                self.comps_fresh(),
+                self.propagate_rose_phase3()
+            );
             run_prop!(
                 "same_area_reach",
                 self.comps_fresh() && self.prop.same_area_groups,
@@ -215,7 +224,11 @@ impl Solver {
                 self.comps_fresh() && self.has_compass_clue,
                 self.propagate_compass()
             );
-            run_prop!("watchtower", self.comps_fresh(), self.propagate_watchtower());
+            run_prop!(
+                "watchtower",
+                self.comps_fresh(),
+                self.propagate_watchtower()
+            );
 
             if !progress {
                 // Failed literal detection (probing): probe each unknown edge

@@ -571,7 +571,13 @@ impl Solver {
             count_clues.push((*c, list));
         }
         let sym: Vec<u8> = (0..n)
-            .map(|c| if self.grid.cell_exists[c] { self.cell_rose_sym[c] } else { u8::MAX })
+            .map(|c| {
+                if self.grid.cell_exists[c] {
+                    self.cell_rose_sym[c]
+                } else {
+                    u8::MAX
+                }
+            })
             .collect();
         let mut gems_by_sym = vec![Vec::new(); 8];
         for &c in &cells {
@@ -624,7 +630,11 @@ impl Solver {
             return true;
         }
         // Rose areas first: which area gives each label each symbol.
-        if let Some((l, inside, outside)) = lab.cuts.as_ref().and_then(|cuts| lab.area_branch(cuts, &dom)) {
+        if let Some((l, inside, outside)) = lab
+            .cuts
+            .as_ref()
+            .and_then(|cuts| lab.area_branch(cuts, &dom))
+        {
             for side in [&outside, &inside] {
                 let mut next = dom.clone();
                 for &g in side {

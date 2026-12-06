@@ -81,8 +81,12 @@ impl Grid {
             edge_cells_tab: Vec::new(),
             cell_edges_tab: Vec::new(),
         };
-        g.edge_cells_tab = (0..g.num_edges()).map(|e| g.compute_edge_cells(e)).collect();
-        g.cell_edges_tab = (0..g.num_cells()).map(|c| g.compute_cell_edges(c)).collect();
+        g.edge_cells_tab = (0..g.num_edges())
+            .map(|e| g.compute_edge_cells(e))
+            .collect();
+        g.cell_edges_tab = (0..g.num_cells())
+            .map(|c| g.compute_cell_edges(c))
+            .collect();
         g
     }
 

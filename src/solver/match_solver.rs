@@ -147,7 +147,12 @@ impl Solver {
 
                 if area <= Self::MAX_ENUM_SIZE {
                     let shapes = polyomino::enumerate_free_polyominoes(area);
-                    tracing::info!(area, pieces = num_pieces, polyominoes = shapes.len(), "match: enumerating free polyominoes");
+                    tracing::info!(
+                        area,
+                        pieces = num_pieces,
+                        polyominoes = shapes.len(),
+                        "match: enumerating free polyominoes"
+                    );
                     for shape in &shapes {
                         if self.halted() {
                             return;
@@ -165,7 +170,11 @@ impl Solver {
                         continue;
                     }
                     // Anchored enumeration hit budget: solve this fixed area with SAT.
-                    tracing::info!(area, pieces = num_pieces, "match: SAT fallback for fixed area");
+                    tracing::info!(
+                        area,
+                        pieces = num_pieces,
+                        "match: SAT fallback for fixed area"
+                    );
                     let mut sub = self.clone();
                     sub.eff_min_area = area;
                     sub.eff_max_area = area;

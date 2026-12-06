@@ -342,10 +342,9 @@ impl Solver {
         // implications between the non-primary pairs).
         if let Some(pl) = &self.pair_layer {
             for type_cells in pl.rose_by_type() {
-                if type_cells.len() == 2
-                    && uf.union(type_cells[0], type_cells[1], 1).is_err() {
-                        return Err(());
-                    }
+                if type_cells.len() == 2 && uf.union(type_cells[0], type_cells[1], 1).is_err() {
+                    return Err(());
+                }
             }
         }
 

@@ -12,11 +12,11 @@ mod match_solver;
 mod pair;
 mod pieces;
 mod progress;
+mod propagation;
 mod sat;
 mod sat_anchor;
 mod sat_ll;
 mod sat_match;
-mod propagation;
 pub(crate) mod shapes;
 mod two_piece;
 mod validation;
@@ -306,7 +306,11 @@ impl Solver {
             match_coupled: match_coupled::MatchCoupledState::new(),
             cell_clues_indexed,
             has_any_clue,
-            edge_selection: edges::EdgeSelectionCache::new(clue_cut_edges, watchtower_vertices, compass_adjacent),
+            edge_selection: edges::EdgeSelectionCache::new(
+                clue_cut_edges,
+                watchtower_vertices,
+                compass_adjacent,
+            ),
             rose_bits_all,
             cell_rose_sym,
             rose_visited,
@@ -488,10 +492,9 @@ impl Solver {
         // Iterates until no more progress.
         if !self.puzzle.vertex_clues.is_empty() {
             let n_forced = self.probe_watchtower_vertex_configs();
-            if n_forced > 0
-                && self.propagate().is_err() {
-                    return 0;
-                }
+            if n_forced > 0 && self.propagate().is_err() {
+                return 0;
+            }
         }
 
         // Pre-compute compass clue indices for fast iteration during propagation.

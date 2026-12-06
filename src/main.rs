@@ -133,10 +133,7 @@ fn main() -> ExitCode {
     };
 
     if !debug_known.is_empty() {
-        tracing::info!(
-            edges = debug_known.len(),
-            "solution kill tracing enabled"
-        );
+        tracing::info!(edges = debug_known.len(), "solution kill tracing enabled");
     }
 
     let mut s = solver::Solver::new(p.puzzle, p.grid);

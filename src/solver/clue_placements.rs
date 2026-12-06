@@ -261,9 +261,7 @@ impl Solver {
                         &blocked,
                         &mut |cur| {
                             visits += 1;
-                            if visits > visit_budget
-                                || (visits & 0x3ff == 0 && self.halted())
-                            {
+                            if visits > visit_budget || (visits & 0x3ff == 0 && self.halted()) {
                                 truncated = true;
                             }
                             if truncated {
@@ -405,8 +403,7 @@ impl Solver {
                                 return (false, false);
                             }
                             // Counts only grow, so an exceeded direction is final.
-                            let counts =
-                                compass_counts(|x| self.grid.cell_pos(x), cur, start_cell);
+                            let counts = compass_counts(|x| self.grid.cell_pos(x), cur, start_cell);
                             let mut exact = true;
                             for (s, got) in spec.iter().zip(counts) {
                                 if let Some(v) = *s {

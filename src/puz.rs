@@ -41,7 +41,8 @@ pub fn looks_like_puz(bytes: &[u8]) -> bool {
     };
     let mut w = first.split_whitespace();
     w.next() == Some("VERSION")
-        && w.next().is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit()))
+        && w.next()
+            .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit()))
         && w.next().is_none()
 }
 
@@ -176,7 +177,8 @@ impl Puz {
                 "COMMENT" => p.comments.push(line[k.len()..].trim().to_string()),
                 "VERSION" | "PUZZLE_VERSION" => {}
                 _ if w.len() == 1
-                    && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') =>
+                    && k.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') =>
                 {
                     p.flags.push(k.to_string());
                 }
@@ -194,15 +196,20 @@ impl Puz {
         if i + n > lines.len() {
             return err!("truncated puzzle");
         }
-        let grid: Vec<Vec<char>> = lines[i..i + n].iter().map(|l| l.chars().collect()).collect();
+        let grid: Vec<Vec<char>> = lines[i..i + n]
+            .iter()
+            .map(|l| l.chars().collect())
+            .collect();
         i += n;
         while i < lines.len() && lines[i].trim_end().is_empty() {
             i += 1;
         }
         p.parse_grid(&grid)?;
         if i < lines.len() && lines[i].trim_end() == "SOLUTION" && i + 1 + n <= lines.len() {
-            let sol: Vec<Vec<char>> =
-                lines[i + 1..i + 1 + n].iter().map(|l| l.chars().collect()).collect();
+            let sol: Vec<Vec<char>> = lines[i + 1..i + 1 + n]
+                .iter()
+                .map(|l| l.chars().collect())
+                .collect();
             p.parse_solution(&sol);
         }
         Ok(p)
@@ -351,7 +358,11 @@ fn center(s: &str, n: usize, fill: char) -> String {
     let len = s.chars().count();
     let left = n.saturating_sub(len) / 2;
     let right = n.saturating_sub(len + left);
-    format!("{}{s}{}", fill.to_string().repeat(left), fill.to_string().repeat(right))
+    format!(
+        "{}{s}{}",
+        fill.to_string().repeat(left),
+        fill.to_string().repeat(right)
+    )
 }
 
 /// Converts `.puz` text into the solver's text format.  `src` is shown in
@@ -360,8 +371,12 @@ fn center(s: &str, n: usize, fill: char) -> String {
 pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
     let p = Puz::parse(text)?;
     let (rr, cc) = (p.rows, p.cols);
-    let rows: Vec<usize> = (0..rr).filter(|&r| (0..cc).any(|c| p.exists(r, c))).collect();
-    let cols: Vec<usize> = (0..cc).filter(|&c| (0..rr).any(|r| p.exists(r, c))).collect();
+    let rows: Vec<usize> = (0..rr)
+        .filter(|&r| (0..cc).any(|c| p.exists(r, c)))
+        .collect();
+    let cols: Vec<usize> = (0..cc)
+        .filter(|&c| (0..rr).any(|r| p.exists(r, c)))
+        .collect();
     let (Some(&r0), Some(&c0)) = (rows.first(), cols.first()) else {
         return err!("no cells");
     };
@@ -616,7 +631,11 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
             };
             if c < nc {
                 let s = &content[r][c];
-                let cell = if s.is_empty() { " ".repeat(w[c]) } else { center(s, w[c], ' ') };
+                let cell = if s.is_empty() {
+                    " ".repeat(w[c])
+                } else {
+                    center(s, w[c], ' ')
+                };
                 line.extend(cell.chars().skip(pad));
             }
         }
@@ -658,7 +677,11 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
                 line.push(if any { '+' } else { ' ' });
                 if c < nc as isize {
                     let (a, b) = (l(r - 1, c), l(r, c));
-                    let ch = if (a.is_some() || b.is_some()) && a != b { '-' } else { ' ' };
+                    let ch = if (a.is_some() || b.is_some()) && a != b {
+                        '-'
+                    } else {
+                        ' '
+                    };
                     line += &ch.to_string().repeat(sw);
                 }
             }

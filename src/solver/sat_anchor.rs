@@ -60,7 +60,13 @@ impl Sat {
 
     /// Between `lo` and `hi` of `lits` are true. Returns the unary counter
     /// when asked for (`want`), else only builds what the bounds need.
-    pub(super) fn cardinality(&mut self, lits: &[i32], lo: usize, hi: usize, want: bool) -> Vec<i32> {
+    pub(super) fn cardinality(
+        &mut self,
+        lits: &[i32],
+        lo: usize,
+        hi: usize,
+        want: bool,
+    ) -> Vec<i32> {
         if lits.len() < lo || lo > hi {
             self.solver.add_clause([]);
             return Vec::new();
@@ -324,14 +330,10 @@ impl Solver {
                             }
                         }
                     }
-                    let hi_ns = 1
-                        + asr
-                        + cp.n.map_or(an, |v| v.min(an))
-                        + cp.s.map_or(as_, |v| v.min(as_));
-                    let hi_we = 1
-                        + asc
-                        + cp.w.map_or(aw, |v| v.min(aw))
-                        + cp.e.map_or(ae, |v| v.min(ae));
+                    let hi_ns =
+                        1 + asr + cp.n.map_or(an, |v| v.min(an)) + cp.s.map_or(as_, |v| v.min(as_));
+                    let hi_we =
+                        1 + asc + cp.w.map_or(aw, |v| v.min(aw)) + cp.e.map_or(ae, |v| v.min(ae));
                     hi = hi.min(hi_ns).min(hi_we);
                 }
                 AnchorSpec {
@@ -462,26 +464,27 @@ impl Solver {
         // set of anchors disjoint from both a and b would exceed total_cells,
         // then a and b must belong to the exact same piece.
         if !exclusive && specs.len() >= 2 {
-            let is_disj = |specs: &[AnchorSpec], reaches: &[Vec<bool>], i: usize, j: usize| -> bool {
-                if specs[i].hi < specs[j].lo || specs[j].hi < specs[i].lo {
-                    return true;
-                }
-                if specs[j].pinned.iter().any(|&c| !reaches[i][c])
-                    || specs[i].pinned.iter().any(|&c| !reaches[j][c])
-                {
-                    return true;
-                }
-                for &pa in &specs[i].pinned {
-                    for &pb in &specs[j].pinned {
-                        if self.pair_branch.diff_set.contains(&(pa, pb))
-                            || self.pair_branch.diff_set.contains(&(pb, pa))
-                        {
-                            return true;
+            let is_disj =
+                |specs: &[AnchorSpec], reaches: &[Vec<bool>], i: usize, j: usize| -> bool {
+                    if specs[i].hi < specs[j].lo || specs[j].hi < specs[i].lo {
+                        return true;
+                    }
+                    if specs[j].pinned.iter().any(|&c| !reaches[i][c])
+                        || specs[i].pinned.iter().any(|&c| !reaches[j][c])
+                    {
+                        return true;
+                    }
+                    for &pa in &specs[i].pinned {
+                        for &pb in &specs[j].pinned {
+                            if self.pair_branch.diff_set.contains(&(pa, pb))
+                                || self.pair_branch.diff_set.contains(&(pb, pa))
+                            {
+                                return true;
+                            }
                         }
                     }
-                }
-                false
-            };
+                    false
+                };
             loop {
                 let mut merged = None;
                 let m = specs.len();
@@ -1046,11 +1049,10 @@ impl Solver {
                         la.min(lb)
                     };
                     for x in 2..=lim {
-                        if (x <= la || exact_a)
-                            && (x <= lb || exact_b) {
-                                sat.count_clause_guarded(guards, &[(ca, x, false), (cb, x, true)]);
-                                sat.count_clause_guarded(guards, &[(cb, x, false), (ca, x, true)]);
-                            }
+                        if (x <= la || exact_a) && (x <= lb || exact_b) {
+                            sat.count_clause_guarded(guards, &[(ca, x, false), (cb, x, true)]);
+                            sat.count_clause_guarded(guards, &[(cb, x, false), (ca, x, true)]);
+                        }
                     }
                 }
                 EdgeClueKind::Inequality { smaller_first } => {

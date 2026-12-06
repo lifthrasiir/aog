@@ -168,7 +168,10 @@ fn shape_to_grid(shape: &crate::types::Shape) -> String {
     for &(r, c) in &shape.cells {
         rows[r as usize][c as usize] = '#';
     }
-    rows.iter().map(|row| row.iter().collect::<String>()).collect::<Vec<_>>().join("\n")
+    rows.iter()
+        .map(|row| row.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_cell_clue(cl: &CellClue) -> String {
@@ -237,20 +240,18 @@ fn format_edge_clue(kind: EdgeClueKind, is_horizontal: bool) -> String {
     match kind {
         EdgeClueKind::Delta => "d".to_string(),
         EdgeClueKind::Gemini => "g".to_string(),
-        EdgeClueKind::Inequality { smaller_first } => {
-            if is_horizontal {
-                if smaller_first {
-                    "^"
-                } else {
-                    "v"
-                }
-            } else if smaller_first {
-                "<"
+        EdgeClueKind::Inequality { smaller_first } => if is_horizontal {
+            if smaller_first {
+                "^"
             } else {
-                ">"
+                "v"
             }
-            .to_string()
+        } else if smaller_first {
+            "<"
+        } else {
+            ">"
         }
+        .to_string(),
         EdgeClueKind::Diff { value } => format!("<{}>", value),
     }
 }
@@ -267,7 +268,9 @@ fn format_vertex_clue(value: usize) -> String {
 }
 
 fn json_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }
 
 fn parse_solution_piece_map(parser: &Parser) -> Option<Vec<(String, usize)>> {
@@ -373,8 +376,11 @@ pub fn format_parse_output(parser: &Parser) -> String {
     let pre_cut: HashSet<EdgeId> = parser.pre_cut_edges.iter().copied().collect();
     let edge_clues: HashMap<EdgeId, &crate::types::EdgeClue> =
         puzzle.edge_clues.iter().map(|ec| (ec.edge, ec)).collect();
-    let vertex_clues: HashMap<VertexId, &crate::types::VertexClue> =
-        puzzle.vertex_clues.iter().map(|vc| (vc.vertex, vc)).collect();
+    let vertex_clues: HashMap<VertexId, &crate::types::VertexClue> = puzzle
+        .vertex_clues
+        .iter()
+        .map(|vc| (vc.vertex, vc))
+        .collect();
     let cell_clues: HashMap<CellId, &CellClue> =
         puzzle.cell_clues.iter().map(|cc| (cc.cell(), cc)).collect();
 
@@ -496,12 +502,7 @@ pub fn format_parse_output(parser: &Parser) -> String {
         let value = if let Some(ec) = edge_clues.get(&e) {
             format_edge_clue(ec.kind, is_h)
         } else if pre_cut.contains(&e) {
-            if is_h {
-                "-"
-            } else {
-                "|"
-            }
-            .to_string()
+            if is_h { "-" } else { "|" }.to_string()
         } else {
             continue;
         };
@@ -537,7 +538,10 @@ pub fn format_parse_output(parser: &Parser) -> String {
             let Some(&vc) = vertex_clues.get(&vid) else {
                 continue;
             };
-            vertices.push((i - 1, format!("\"{}\": \"{}\"", key, format_vertex_clue(vc.value))));
+            vertices.push((
+                i - 1,
+                format!("\"{}\": \"{}\"", key, format_vertex_clue(vc.value)),
+            ));
         }
     }
 
