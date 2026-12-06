@@ -12,12 +12,18 @@
 //! rooted spanning tree, and parts of the region sealed off by one or two
 //! cells and too small for a piece force their pieces through those cells
 //! (the bottleneck arguments the solver would otherwise rediscover slowly).
+//!
+//! The same rigid-motion images make the pieces of a gemini class (cells
+//! joined by gemini edges) congruent, see `sat_gemini_clauses`.
 
 use super::sat::Sat;
 use super::Solver;
 
 /// More labels than this make the encoding too large to pay off.
 const MAX_LABELS: usize = 12;
+
+/// At most this many gemini pieces are encoded as images of a template.
+const MAX_GEMINI_IMAGES: usize = 12;
 
 impl Solver {
     pub(super) fn sat_match_clauses(&self, sat: &mut Sat) {
@@ -32,28 +38,9 @@ impl Solver {
         if !(2..=MAX_LABELS).contains(&k) {
             return;
         }
-        let (rows, cols) = (self.grid.rows, self.grid.cols);
-        let l = rows.max(cols);
         let n = self.grid.num_cells();
         let cells: Vec<usize> = (0..n).filter(|&c| self.grid.cell_exists[c]).collect();
-        let exists = |r: isize, c: isize| -> Option<usize> {
-            if r < 0 || c < 0 || r as usize >= rows || c as usize >= cols {
-                return None;
-            }
-            let id = self.grid.cell_id(r as usize, c as usize);
-            self.grid.cell_exists[id].then_some(id)
-        };
         tracing::info!(labels = k, area, "sat match: rigid motion encoding");
-        let li = l as isize;
-        let orient = |o: usize, r: isize, c: isize| -> (isize, isize) {
-            let (r, c) = if o & 4 != 0 { (r, li - 1 - c) } else { (r, c) };
-            match o & 3 {
-                0 => (r, c),
-                1 => (c, li - 1 - r),
-                2 => (li - 1 - r, li - 1 - c),
-                _ => (li - 1 - c, r),
-            }
-        };
 
         // Labels: x[i][c], exactly one per existing cell.
         let mut x = vec![vec![0i32; n]; k];
@@ -155,35 +142,180 @@ impl Solver {
                 let p = sat.new_var();
                 parent.push(p);
                 sat.solver.add_clause([-p, x[0][o]]);
-                // p => rank[c] > rank[o], compared from the lowest bit up:
-                // gt_b says the bits up to b compare greater.
-                let mut prev = 0;
-                for t in 0..bits {
-                    let (rc, ro) = (rank[c][t], rank[o][t]);
-                    let gt = if t + 1 == bits { p } else { sat.new_var() };
-                    if t == 0 {
-                        sat.solver.add_clause([-gt, rc]);
-                        sat.solver.add_clause([-gt, -ro]);
-                    } else {
-                        sat.solver.add_clause([-gt, rc, -ro]);
-                        sat.solver.add_clause([-gt, rc, prev]);
-                        sat.solver.add_clause([-gt, -ro, prev]);
-                    }
-                    prev = gt;
-                }
+                sat_rank_greater(sat, p, &rank[c], &rank[o]);
             }
             sat.solver.add_clause(parent);
         }
 
+        let targets: Vec<&[i32]> = x.iter().skip(1).map(|v| v.as_slice()).collect();
+        self.sat_rigid_images(sat, &x[0], &targets);
+    }
+
+    /// Gemini edges joined by shared cells form classes whose pieces are
+    /// all congruent. For each class one seed cell's piece is the template
+    /// and every other seed's piece is its rigid image, as for `match`.
+    /// A seed's piece is a set holding the seed, closed under uncut edges
+    /// and (for the template, by a spanning tree over uncut edges)
+    /// connected; images of a connected set are connected. Seeds sharing a
+    /// piece take the identity motion. Large pieces cannot be matched from
+    /// finished models alone (they have too many shapes).
+    pub(super) fn sat_gemini_clauses(&self, sat: &mut Sat) {
+        let n = self.grid.num_cells();
+        let mut root: Vec<usize> = (0..n).collect();
+        fn find(root: &mut [usize], mut c: usize) -> usize {
+            while root[c] != c {
+                root[c] = root[root[c]];
+                c = root[c];
+            }
+            c
+        }
+        let mut seeded = vec![false; n];
+        for clue in &self.puzzle.edge_clues {
+            if !matches!(clue.kind, crate::types::EdgeClueKind::Gemini) {
+                continue;
+            }
+            let (a, b) = self.grid.edge_cells(clue.edge);
+            if self.grid.cell_exists[a] && self.grid.cell_exists[b] {
+                let (ra, rb) = (find(&mut root, a), find(&mut root, b));
+                root[ra] = rb;
+                seeded[a] = true;
+                seeded[b] = true;
+            }
+        }
+        let mut classes: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for c in (0..n).filter(|&c| seeded[c]) {
+            classes.entry(find(&mut root, c)).or_default().push(c);
+        }
+        let max_area = self.eff_max_area.min(self.total_cells);
+        if max_area < 2 {
+            return;
+        }
+        let mut images = 0usize;
+        for seeds in classes.into_values() {
+            if images + seeds.len() - 1 > MAX_GEMINI_IMAGES {
+                continue;
+            }
+            images += seeds.len() - 1;
+            let sets: Vec<Vec<i32>> = seeds.iter().map(|&s| self.sat_seed_set(sat, s)).collect();
+            self.sat_uncut_tree(sat, &sets[0], seeds[0], max_area);
+            let targets: Vec<&[i32]> = sets[1..].iter().map(|v| v.as_slice()).collect();
+            self.sat_rigid_images(sat, &sets[0], &targets);
+        }
+        if images > 0 {
+            tracing::info!(images, "sat gemini: rigid motion encoding");
+        }
+    }
+
+    /// Variables for the cells of the piece holding `seed`: the seed is in,
+    /// and the set is closed under uncut edges.
+    fn sat_seed_set(&self, sat: &mut Sat, seed: usize) -> Vec<i32> {
+        let n = self.grid.num_cells();
+        let y: Vec<i32> = (0..n)
+            .map(|c| {
+                if self.grid.cell_exists[c] {
+                    sat.new_var()
+                } else {
+                    0
+                }
+            })
+            .collect();
+        sat.solver.add_clause([y[seed]]);
+        // Anchor membership (see `sat_anchor`) covers the seed's piece
+        // exactly once consistent: whatever anchor holds the seed holds
+        // just the set's cells, which carries its area bounds over.
+        for k in 0..sat.member.len() {
+            let ms = sat.member[k][seed];
+            if ms == 0 {
+                continue;
+            }
+            for c in (0..n).filter(|&c| self.grid.cell_exists[c]) {
+                let mc = sat.member[k][c];
+                if mc == 0 {
+                    sat.solver.add_clause([-ms, -y[c]]);
+                } else {
+                    sat.solver.add_clause([-ms, -mc, y[c]]);
+                    sat.solver.add_clause([-ms, -y[c], mc]);
+                }
+            }
+        }
+        for &e in &sat.real.clone() {
+            let (a, b) = self.grid.edge_cells(e);
+            let cut = sat.lit(e, true);
+            sat.solver.add_clause([-y[a], cut, y[b]]);
+            sat.solver.add_clause([-y[b], cut, y[a]]);
+        }
+        y
+    }
+
+    /// `y` is connected through uncut edges: every member but `root` has a
+    /// member neighbour across an uncut edge of lower rank as its parent.
+    fn sat_uncut_tree(&self, sat: &mut Sat, y: &[i32], root: usize, max_area: usize) {
+        let n = self.grid.num_cells();
+        let bits = (usize::BITS - max_area.leading_zeros()) as usize;
+        let rank: Vec<Vec<i32>> = (0..n)
+            .map(|c| {
+                if self.grid.cell_exists[c] {
+                    (0..bits).map(|_| sat.new_var()).collect()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        for &rb in &rank[root] {
+            sat.solver.add_clause([-rb]);
+        }
+        for c in (0..n).filter(|&c| self.grid.cell_exists[c] && c != root) {
+            let mut parent = vec![-y[c]];
+            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                if sat.var[e] == 0 {
+                    continue;
+                }
+                let (a, b) = self.grid.edge_cells(e);
+                let o = if a == c { b } else { a };
+                let p = sat.new_var();
+                parent.push(p);
+                sat.solver.add_clause([-p, y[o]]);
+                sat.solver.add_clause([-p, sat.lit(e, false)]);
+                sat_rank_greater(sat, p, &rank[c], &rank[o]);
+            }
+            sat.solver.add_clause(parent);
+        }
+    }
+
+    /// Each of `targets` (cell variables, 0 for missing cells) is the image
+    /// of `template` under a rigid motion chosen by the solver, built in
+    /// three cheap stages over an L x L box (L the larger grid side): one of
+    /// 8 orientations, then a row shift, then a column shift, each a one-hot
+    /// choice.
+    fn sat_rigid_images(&self, sat: &mut Sat, template: &[i32], targets: &[&[i32]]) {
+        let (rows, cols) = (self.grid.rows, self.grid.cols);
+        let l = rows.max(cols);
+        let li = l as isize;
+        let exists = |r: isize, c: isize| -> Option<usize> {
+            if r < 0 || c < 0 || r as usize >= rows || c as usize >= cols {
+                return None;
+            }
+            let id = self.grid.cell_id(r as usize, c as usize);
+            self.grid.cell_exists[id].then_some(id)
+        };
+        let orient = |o: usize, r: isize, c: isize| -> (isize, isize) {
+            let (r, c) = if o & 4 != 0 { (r, li - 1 - c) } else { (r, c) };
+            match o & 3 {
+                0 => (r, c),
+                1 => (c, li - 1 - r),
+                2 => (li - 1 - r, li - 1 - c),
+                _ => (li - 1 - c, r),
+            }
+        };
         // Constant false for template cells outside the grid.
         let f = sat.new_var();
         sat.solver.add_clause([-f]);
         // Template over the L x L box.
         let p: Vec<i32> = (0..l * l)
-            .map(|u| exists((u / l) as isize, (u % l) as isize).map_or(f, |c| x[0][c]))
+            .map(|u| exists((u / l) as isize, (u % l) as isize).map_or(f, |c| template[c]))
             .collect();
         let shifts: Vec<isize> = (-(li - 1)..li).collect();
-        for xi in x.iter().skip(1) {
+        for xi in targets.iter().copied() {
             // Orientation: q[O(u)] = p[u].
             let q: Vec<i32> = (0..l * l).map(|_| sat.new_var()).collect();
             let sel_o = one_hot(sat, 8);
@@ -325,6 +457,27 @@ impl Solver {
             removed[s1] = false;
         }
         out
+    }
+}
+
+/// `p` implies that the binary number `hi` is greater than `lo`, compared
+/// from the lowest bit up: the auxiliary at bit b says the bits up to b
+/// compare greater.
+fn sat_rank_greater(sat: &mut Sat, p: i32, hi: &[i32], lo: &[i32]) {
+    let bits = hi.len();
+    let mut prev = 0;
+    for t in 0..bits {
+        let (rc, ro) = (hi[t], lo[t]);
+        let gt = if t + 1 == bits { p } else { sat.new_var() };
+        if t == 0 {
+            sat.solver.add_clause([-gt, rc]);
+            sat.solver.add_clause([-gt, -ro]);
+        } else {
+            sat.solver.add_clause([-gt, rc, -ro]);
+            sat.solver.add_clause([-gt, rc, prev]);
+            sat.solver.add_clause([-gt, -ro, prev]);
+        }
+        prev = gt;
     }
 }
 

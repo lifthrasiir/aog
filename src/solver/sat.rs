@@ -226,6 +226,9 @@ impl Solver {
             self.sat_anchor_clauses(&mut sat);
             self.sat_match_clauses(&mut sat);
         }
+        if self.bridges.is_empty() {
+            self.sat_gemini_clauses(&mut sat);
+        }
         sat
     }
 
