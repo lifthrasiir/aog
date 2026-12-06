@@ -81,6 +81,21 @@ pub fn canonical(s: &Shape) -> Shape {
     best
 }
 
+/// The distinct orientations (rotations and reflections) of `cells`, each
+/// normalized and sorted.
+pub fn orientations(cells: &[(i32, i32)]) -> Vec<Vec<(i32, i32)>> {
+    let mut out: Vec<Vec<(i32, i32)>> = Vec::with_capacity(8);
+    for rot in Rotation::all() {
+        for flip in [false, true] {
+            let o = normalize(&rotate(cells, rot, flip));
+            if !out.contains(&o) {
+                out.push(o);
+            }
+        }
+    }
+    out
+}
+
 /// Like `canonical`, but only up to rotation (mirror images differ).
 pub fn canonical_rotation_only(s: &Shape) -> Shape {
     let mut best = s.clone();

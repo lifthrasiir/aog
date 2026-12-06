@@ -160,38 +160,12 @@ impl Solver {
     /// piece take the identity motion. Large pieces cannot be matched from
     /// finished models alone (they have too many shapes).
     pub(super) fn sat_gemini_clauses(&self, sat: &mut Sat) {
-        let n = self.grid.num_cells();
-        let mut root: Vec<usize> = (0..n).collect();
-        fn find(root: &mut [usize], mut c: usize) -> usize {
-            while root[c] != c {
-                root[c] = root[root[c]];
-                c = root[c];
-            }
-            c
-        }
-        let mut seeded = vec![false; n];
-        for clue in &self.puzzle.edge_clues {
-            if !matches!(clue.kind, crate::types::EdgeClueKind::Gemini) {
-                continue;
-            }
-            let (a, b) = self.grid.edge_cells(clue.edge);
-            if self.grid.cell_exists[a] && self.grid.cell_exists[b] {
-                let (ra, rb) = (find(&mut root, a), find(&mut root, b));
-                root[ra] = rb;
-                seeded[a] = true;
-                seeded[b] = true;
-            }
-        }
-        let mut classes: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-        for c in (0..n).filter(|&c| seeded[c]) {
-            classes.entry(find(&mut root, c)).or_default().push(c);
-        }
         let max_area = self.eff_max_area.min(self.total_cells);
         if max_area < 2 {
             return;
         }
         let mut images = 0usize;
-        for seeds in classes.into_values() {
+        for seeds in &self.prop.gemini_classes {
             if images + seeds.len() - 1 > MAX_GEMINI_IMAGES {
                 continue;
             }

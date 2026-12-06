@@ -348,6 +348,7 @@ impl Solver {
                 _ => (0, None, None),
             })
             .collect();
+        s.prop.gemini_classes = s.gemini_classes();
         s
     }
 

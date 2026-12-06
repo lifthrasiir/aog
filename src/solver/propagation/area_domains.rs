@@ -368,4 +368,21 @@ maximum 2
         assert!(s.propagate().is_ok());
         assert_eq!(s.edges[s.grid.v_edge(0, 1)], EdgeState::Uncut);
     }
+
+    #[test]
+    fn gemini_areas_agree_across_a_class() {
+        // a1 is a monomino; a2 and then a3 are too, through two gemini
+        // edges, so a3 cannot join a4.
+        let mut s = make_solver(
+            "\
++---+---+---+---+
+| 1 g _ g _ . _ |
++---+---+---+---+
+",
+        );
+        s.total_cells = s.grid.total_existing_cells();
+        s.compute_area_bounds();
+        assert!(s.propagate().is_ok());
+        assert_eq!(s.edges[s.grid.v_edge(0, 2)], EdgeState::Cut);
+    }
 }

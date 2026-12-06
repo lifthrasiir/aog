@@ -4,6 +4,7 @@ mod bricky_loopy;
 mod compass;
 mod delta_gemini;
 mod dual;
+mod gemini;
 mod loop_closure;
 mod palisade;
 mod placements;
@@ -49,6 +50,8 @@ pub(crate) struct PropagationState {
     pub(crate) sealed_list: Vec<usize>,
     /// `uncut_epoch` at the time components were last built.
     pub(crate) comp_epoch: u64,
+    /// Classes of cells joined by gemini edges: their pieces are congruent.
+    pub(crate) gemini_classes: Vec<Vec<CellId>>,
 }
 
 impl PropagationState {
@@ -75,6 +78,7 @@ impl PropagationState {
             growing_list: Vec::new(),
             sealed_list: Vec::new(),
             comp_epoch: u64::MAX,
+            gemini_classes: Vec::new(),
         }
     }
 }
@@ -223,6 +227,11 @@ impl Solver {
                 "compass_basic",
                 self.comps_fresh() && self.has_compass_clue,
                 self.propagate_compass()
+            );
+            run_prop!(
+                "gemini_shapes",
+                self.comps_fresh() && !self.prop.gemini_classes.is_empty(),
+                self.propagate_gemini_shapes()
             );
             run_prop!(
                 "watchtower",
