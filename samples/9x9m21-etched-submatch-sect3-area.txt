@@ -20,7 +20,7 @@ sectioned 3
             |%%%.%%6%.%%%|
             +---+----+---+
 
-# unique solution:
+# unique solution (2s):
 #
 #             +---+---+---+
 #             | 1 | 2   2 |

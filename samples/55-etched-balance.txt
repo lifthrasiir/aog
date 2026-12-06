@@ -22,7 +22,7 @@
              | _ . _ .%%%|
              +-----------+
 
-# unique solution:
+# unique solution (2s):
 #
 #     +---+                   +---+
 #     | 1 |                   | 2 |
