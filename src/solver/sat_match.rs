@@ -171,7 +171,10 @@ impl Solver {
             }
             images += seeds.len() - 1;
             let sets: Vec<Vec<i32>> = seeds.iter().map(|&s| self.sat_seed_set(sat, s)).collect();
-            self.sat_uncut_tree(sat, &sets[0], seeds[0], max_area);
+            // The seed's set equals the label holding it, connected already.
+            if !sat.labels_connected {
+                self.sat_uncut_tree(sat, &sets[0], seeds[0], max_area);
+            }
             let targets: Vec<&[i32]> = sets[1..].iter().map(|v| v.as_slice()).collect();
             self.sat_rigid_images(sat, &sets[0], &targets);
         }

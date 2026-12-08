@@ -42,6 +42,9 @@ pub(super) struct Sat {
     pub(super) bipartite_hi: Vec<i32>,
     /// Membership of LL clue pieces, see `sat_ll`.
     pub(super) ll_members: Vec<super::sat_ll::Membership>,
+    /// Exclusive anchor labels are connected eagerly (`sat_layered_reach`),
+    /// so every piece is: a set equal to a label's needs no tree of its own.
+    pub(super) labels_connected: bool,
 }
 
 impl Sat {
@@ -74,11 +77,45 @@ impl Solver {
         let mut sat = self.build_sat();
         sat.solver.set_callbacks(Some(StopFlag(self.stop.clone())));
         // Debugging aid: with --solution-kill, AOG_SAT_FIX pins the known
-        // solution, so "No solution" means some clause is unsound.
+        // solution, so "No solution" means some clause is unsound. A value
+        // pins part of it, to find what makes a puzzle hard: "r,c;r,c" the
+        // pieces holding those cells, "rows:a-b" the edges within rows a..=b.
         if !self.debug_known_solution.is_empty() && std::env::var_os("AOG_SAT_FIX").is_some() {
+            let spec = std::env::var("AOG_SAT_FIX").unwrap_or_default();
+            let n = self.grid.num_cells();
+            let mut keep = vec![spec.len() <= 1; n];
+            // Rows pin the edges inside them, pieces their boundaries too.
+            let rows = spec.starts_with("rows:");
+            if spec.len() > 1 {
+                let mut uf = crate::uf::ParityUF::new(n);
+                for &e in &sat.real {
+                    if self.debug_known_solution[e] == EdgeState::Uncut {
+                        let (a, b) = self.grid.edge_cells(e);
+                        let _ = uf.union(a, b, 0);
+                    }
+                }
+                if let Some(r) = spec.strip_prefix("rows:") {
+                    let v: Vec<usize> = r.split('-').map(|x| x.parse().unwrap()).collect();
+                    for (c, k) in keep.iter_mut().enumerate() {
+                        let (row, _) = self.grid.cell_pos(c);
+                        *k = row >= v[0] && row <= v[1];
+                    }
+                }
+                for p in spec.split(';').filter(|p| !p.starts_with("rows:")) {
+                    let v: Vec<usize> = p.split(',').map(|x| x.trim().parse().unwrap()).collect();
+                    let root = uf.find(self.grid.cell_id(v[0], v[1])).0;
+                    for (c, k) in keep.iter_mut().enumerate() {
+                        if uf.find(c).0 == root {
+                            *k = true;
+                        }
+                    }
+                }
+            }
             for &e in &sat.real.clone() {
                 let st = self.debug_known_solution[e];
-                if st != EdgeState::Unknown {
+                let (a, b) = self.grid.edge_cells(e);
+                if st != EdgeState::Unknown && (keep[a] && keep[b] || !rows && (keep[a] || keep[b]))
+                {
                     sat.solver.add_clause([sat.lit(e, st == EdgeState::Cut)]);
                 }
             }
@@ -205,6 +242,7 @@ impl Solver {
             diagonals: Vec::new(),
             bipartite_hi: Vec::new(),
             ll_members: Vec::new(),
+            labels_connected: false,
         };
         // Decided edges.
         for &e in &sat.real.clone() {

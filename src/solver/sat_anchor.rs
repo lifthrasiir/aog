@@ -128,6 +128,27 @@ const LOOSE_AREA: usize = 16;
 /// so clauses stay lean while staying 100% sound for larger pieces.
 const EDGE_COUNTER_CAP: usize = 32;
 
+/// Layered reachability of an exclusive label, see `sat_layered_reach`.
+struct Layers {
+    member: Vec<i32>,
+    /// Grid distance from the label's pinned cells (usize::MAX: none).
+    dist: Vec<usize>,
+    depth: usize,
+    /// `layer[c][t - dist[c]]` for t in dist[c]..depth.
+    layer: Vec<Vec<i32>>,
+}
+
+impl Layers {
+    /// Cell c is a member within t >= dist[c] steps (membership from depth on).
+    fn at(&self, c: CellId, t: usize) -> i32 {
+        if t >= self.depth {
+            self.member[c]
+        } else {
+            self.layer[c][t - self.dist[c]]
+        }
+    }
+}
+
 /// What an anchor's clue counts.
 struct AnchorSpec {
     cell: CellId,
@@ -450,6 +471,95 @@ impl Solver {
         (0..n).map(|c| dist[c] != usize::MAX).collect()
     }
 
+    /// Eager connectivity of anchor `k`'s members: variable (c, t) says
+    /// that c is a member within t steps of a pinned cell, through members.
+    /// Membership itself is the top layer t = D, where D bounds the depth
+    /// of a piece of at most `spec.hi` cells. Members across a Cut edge are
+    /// excluded already, so steps need no edge literals. Unlike the lazy
+    /// cuts, unit propagation alone refutes a component cut off from the
+    /// pinned cells: its layers fall to false one by one.
+    fn sat_layered_reach(&self, sat: &mut Sat, k: usize, spec: &AnchorSpec) -> Option<Layers> {
+        let n = self.grid.num_cells();
+        let member = sat.member[k].clone();
+        // Grid distance from the pinned cells over possible members.
+        let mut dist = vec![usize::MAX; n];
+        let mut queue = std::collections::VecDeque::new();
+        for &p in &spec.pinned {
+            if member[p] != 0 && dist[p] == usize::MAX {
+                dist[p] = 0;
+                queue.push_back(p);
+            }
+        }
+        let mut reached = 0usize;
+        while let Some(c) = queue.pop_front() {
+            reached += 1;
+            for o in self.sat_links(c) {
+                if member[o] != 0 && dist[o] == usize::MAX {
+                    dist[o] = dist[c] + 1;
+                    queue.push_back(o);
+                }
+            }
+        }
+        if reached == 0 {
+            return None;
+        }
+        let depth = spec.hi.min(reached).saturating_sub(1);
+        // layer[c][t - dist[c]] for t in dist[c]..depth; member[c] above.
+        let mut layer: Vec<Vec<i32>> = vec![Vec::new(); n];
+        for c in 0..n {
+            if member[c] == 0 {
+                continue;
+            }
+            if dist[c] > depth {
+                // Beyond any piece's reach (or unreachable): not a member.
+                sat.solver.add_clause([-member[c]]);
+                continue;
+            }
+            layer[c] = (dist[c]..depth).map(|_| sat.new_var()).collect();
+        }
+        let layers = Layers {
+            member,
+            dist,
+            depth,
+            layer,
+        };
+        let (member, dist) = (&layers.member, &layers.dist);
+        let at = |c: CellId, t: usize| layers.at(c, t);
+        let pinned = |c: CellId| spec.pinned.contains(&c);
+        for c in 0..n {
+            if member[c] == 0 || dist[c] > depth {
+                continue;
+            }
+            if pinned(c) {
+                // Pinned cells are members (by the anchor clauses) at depth 0.
+                for &x in &layers.layer[c] {
+                    sat.solver.add_clause([x]);
+                }
+                continue;
+            }
+            // dist[c] >= 1 here: only pinned cells start the search.
+            for t in dist[c]..=depth {
+                let x = at(c, t);
+                // Monotone: within t steps implies within t + 1.
+                if t < depth {
+                    sat.solver.add_clause([-x, at(c, t + 1)]);
+                }
+                // Support: already within t - 1 steps, or a neighbour is.
+                let mut clause = vec![-x];
+                if t > dist[c] {
+                    clause.push(at(c, t - 1));
+                }
+                for o in self.sat_links(c) {
+                    if member[o] != 0 && dist[o] < t {
+                        clause.push(at(o, t - 1));
+                    }
+                }
+                sat.solver.add_clause(clause);
+            }
+        }
+        Some(layers)
+    }
+
     pub(super) fn sat_anchor_clauses(&self, sat: &mut Sat) {
         let mut specs = self.sat_anchor_specs();
         let exclusive = specs.iter().any(|s| s.label);
@@ -700,6 +810,54 @@ impl Solver {
 
         let label_ks: Vec<usize> = (0..k_count).filter(|&k| specs[k].label).collect();
         if exclusive {
+            let layers: Vec<Option<Layers>> = (0..k_count)
+                .map(|k| {
+                    specs[k]
+                        .label
+                        .then(|| self.sat_layered_reach(sat, k, &specs[k]))
+                        .flatten()
+                })
+                .collect();
+            sat.labels_connected = true;
+            // Labels are whole pieces, so another anchor's piece is exactly
+            // the label holding its cell, and its area bound caps the depth.
+            for j in (0..k_count).filter(|&j| !specs[j].label) {
+                for &l in &label_ks {
+                    let g = sat.member[l][specs[j].cell];
+                    if g == 0 {
+                        continue;
+                    }
+                    if let Some(ly) = &layers[l] {
+                        let t = specs[j].hi.saturating_sub(1);
+                        if t < ly.depth {
+                            for &c in &cells {
+                                if ly.member[c] == 0 {
+                                    continue;
+                                }
+                                if ly.dist[c] > t {
+                                    sat.solver.add_clause([-g, -ly.member[c]]);
+                                } else {
+                                    sat.solver.add_clause([-g, -ly.member[c], ly.at(c, t)]);
+                                }
+                            }
+                        }
+                    }
+                    for &c in &cells {
+                        let (yl, yj) = (sat.member[l][c], sat.member[j][c]);
+                        match (yl, yj) {
+                            (0, 0) => {}
+                            (0, _) => sat.solver.add_clause([-g, -yj]),
+                            (_, 0) => sat.solver.add_clause([-g, -yl]),
+                            _ => {
+                                sat.solver.add_clause([-g, -yl, yj]);
+                                sat.solver.add_clause([-g, yl, -yj]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if exclusive {
             for &c in &cells {
                 let ys: Vec<i32> = label_ks
                     .iter()
@@ -770,6 +928,29 @@ impl Solver {
                         }
                     }
                     sat.cardinality(&trans, 0, 2, false);
+                }
+            }
+            if (3..=8).contains(&label_ks.len()) {
+                // No 2x2 checkerboard of any two labels either (see above).
+                for r in 0..self.grid.rows.saturating_sub(1) {
+                    for col in 0..self.grid.cols.saturating_sub(1) {
+                        let nw = self.grid.cell_id(r, col);
+                        let ne = self.grid.cell_id(r, col + 1);
+                        let sw = self.grid.cell_id(r + 1, col);
+                        let se = self.grid.cell_id(r + 1, col + 1);
+                        if [nw, ne, sw, se].iter().any(|&c| !self.grid.cell_exists[c]) {
+                            continue;
+                        }
+                        for &k in &label_ks {
+                            for &j in &label_ks {
+                                let m = |l: usize, c: CellId| sat.member[l][c];
+                                let lits = [m(k, nw), m(k, se), m(j, ne), m(j, sw)];
+                                if k != j && lits.iter().all(|&y| y != 0) {
+                                    sat.solver.add_clause(lits.map(|y| -y));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             // Exact watchtower diagonal equivalence: two cells share a piece iff
