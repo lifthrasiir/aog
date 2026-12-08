@@ -237,6 +237,11 @@ impl Puz {
             let l = &pz[2 * r + 1];
             let mut p = 0;
             for c in 0..=cc {
+                // A difference clue following a token that ends in digits
+                // (`S<n>`, compass) is prefixed with `-`, as in `S1-018`.
+                if at(l, p) == '-' && at(l, p + 1).is_ascii_digit() {
+                    p += 1;
+                }
                 self.vsep[r][c] = at(l, p);
                 p += 1;
                 if c == cc {
@@ -783,6 +788,18 @@ mod tests {
             &p.pre_cut_edges,
             &sol
         ));
+    }
+
+    #[test]
+    fn prefixed_vertical_difference() {
+        // After a token ending in digits the game writes a vertical
+        // difference clue as `-<digit>` to keep the two apart.
+        let puz = SAMPLE
+            .replace("|..=S01|..|", "|..=S01-2..|")
+            .replace("|U1D0L0R1|..|", "|U1D0L0R1-1..|");
+        let text = convert(&puz, "sample.puz").unwrap();
+        assert!(text.contains("|    _     g 8o<2>_ |\n"), "\n{text}");
+        assert!(text.contains("| N1S0W0E1<1>_  . 2 |\n"), "\n{text}");
     }
 
     #[test]
