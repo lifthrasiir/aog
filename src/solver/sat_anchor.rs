@@ -29,6 +29,17 @@ impl Sat {
         let (l, r) = lits.split_at(lits.len() / 2);
         let a = self.totalizer(l, lim);
         let b = self.totalizer(r, lim);
+        self.merge_counters(&a, &b, lim)
+    }
+
+    /// Unary counter of the sum of two unary counters (capped at `lim`),
+    /// as in a totalizer node: propagates both ways.
+    pub(super) fn merge_counters(&mut self, a: &[i32], b: &[i32], lim: usize) -> Vec<i32> {
+        if a.is_empty() || b.is_empty() {
+            let mut out = if a.is_empty() { b.to_vec() } else { a.to_vec() };
+            out.truncate(lim);
+            return out;
+        }
         let m = (a.len() + b.len()).min(lim);
         let out: Vec<i32> = (0..m).map(|_| self.new_var()).collect();
         for i in 0..=a.len() {
@@ -558,6 +569,139 @@ impl Solver {
             }
         }
         Some(layers)
+    }
+
+    /// Areas of exclusive labels as exact unary counters that unit
+    /// propagation can do sums with: they add up to the whole grid, each
+    /// other anchor bounds the label holding it, and a compass anchor's
+    /// directional counts are parts of the label's counter (built as
+    /// N + row + S, and again as W + column + E, the two tied equal). The
+    /// counters replace the labels' own for the edge clue relations.
+    fn sat_label_arithmetic(
+        &self,
+        sat: &mut Sat,
+        specs: &[AnchorSpec],
+        label_ks: &[usize],
+        counters: &mut [Vec<i32>],
+        counter_exact: &mut [bool],
+    ) {
+        let n = self.grid.num_cells();
+        let total = self.total_cells;
+        let others: Vec<usize> = (0..specs.len()).filter(|&j| !specs[j].label).collect();
+        let compass = others
+            .iter()
+            .copied()
+            .find(|&j| !specs[j].compasses.is_empty());
+        // Without a compass the full counters mostly cost: two of
+        // 3852638919's clues alone (areas, roses) solve 5-15x slower.
+        if compass.is_none() {
+            return;
+        }
+        let mut totals: Vec<Vec<i32>> = Vec::new();
+        for &l in label_ks {
+            let member = sat.member[l].clone();
+            let lits_where = |f: &dyn Fn(usize, usize) -> bool| -> Vec<i32> {
+                (0..n)
+                    .filter(|&c| {
+                        member[c] != 0 && {
+                            let (r, col) = self.grid.cell_pos(c);
+                            f(r, col)
+                        }
+                    })
+                    .map(|c| member[c])
+                    .collect()
+            };
+            let count = |sat: &mut Sat, lits: &[i32]| -> Vec<i32> {
+                if lits.is_empty() {
+                    Vec::new()
+                } else {
+                    sat.totalizer(lits, lits.len())
+                }
+            };
+            let tot = match compass.filter(|&j| member[specs[j].cell] != 0) {
+                Some(j) => {
+                    let (cc, cp) = specs[j].compasses[0];
+                    let (ar, ac) = self.grid.cell_pos(cc);
+                    let g = member[cc];
+                    let tree =
+                        |sat: &mut Sat, axis_row: bool, lo: Option<usize>, hi: Option<usize>| {
+                            let key = move |r: usize, col: usize| {
+                                if axis_row {
+                                    r.cmp(&ar)
+                                } else {
+                                    col.cmp(&ac)
+                                }
+                            };
+                            let before = count(sat, &lits_where(&|r, c| key(r, c).is_lt()));
+                            let mid = count(sat, &lits_where(&|r, c| key(r, c).is_eq()));
+                            let after = count(sat, &lits_where(&|r, c| key(r, c).is_gt()));
+                            for (part, v) in [(&before, lo), (&after, hi)] {
+                                let Some(v) = v else { continue };
+                                if v > part.len() {
+                                    sat.solver.add_clause([-g]);
+                                    continue;
+                                }
+                                if v >= 1 {
+                                    sat.solver.add_clause([-g, part[v - 1]]);
+                                }
+                                if v < part.len() {
+                                    sat.solver.add_clause([-g, -part[v]]);
+                                }
+                            }
+                            let bm = sat.merge_counters(&before, &mid, total);
+                            sat.merge_counters(&bm, &after, total)
+                        };
+                    let t1 = tree(sat, true, cp.n, cp.s);
+                    let t2 = tree(sat, false, cp.w, cp.e);
+                    for (&x, &y) in t1.iter().zip(&t2) {
+                        sat.solver.add_clause([-x, y]);
+                        sat.solver.add_clause([x, -y]);
+                    }
+                    t1
+                }
+                None => count(sat, &lits_where(&|_, _| true)),
+            };
+            // Other anchors bound the label holding them.
+            for &j in &others {
+                let g = member[specs[j].cell];
+                if g == 0 {
+                    continue;
+                }
+                let (lo, hi) = (specs[j].lo, specs[j].hi);
+                if lo > tot.len() {
+                    sat.solver.add_clause([-g]);
+                    continue;
+                }
+                if lo >= 1 {
+                    sat.solver.add_clause([-g, tot[lo - 1]]);
+                }
+                if hi < tot.len() {
+                    sat.solver.add_clause([-g, -tot[hi]]);
+                }
+            }
+            if specs[l].lo >= 1 && specs[l].lo <= tot.len() {
+                sat.solver.add_clause([tot[specs[l].lo - 1]]);
+            }
+            if specs[l].hi < tot.len() {
+                sat.solver.add_clause([-tot[specs[l].hi]]);
+            }
+            counters[l] = tot.clone();
+            counter_exact[l] = true;
+            totals.push(tot);
+        }
+        // The labels cover the grid.
+        let mut sum = totals[0].clone();
+        for t in &totals[1..] {
+            sum = sat.merge_counters(&sum, t, total + 1);
+        }
+        if total >= 1 && total <= sum.len() {
+            sat.solver.add_clause([sum[total - 1]]);
+        } else {
+            sat.solver.add_clause([]);
+        }
+        if total < sum.len() {
+            sat.solver.add_clause([-sum[total]]);
+        }
     }
 
     pub(super) fn sat_anchor_clauses(&self, sat: &mut Sat) {
@@ -1207,6 +1351,9 @@ impl Solver {
                     .collect();
                 sat.cardinality(&lits, 1, 1, false);
             }
+        }
+        if exclusive && (2..=8).contains(&label_ks.len()) {
+            self.sat_label_arithmetic(sat, &specs, &label_ks, &mut counters, &mut counter_exact);
         }
 
         let add_edge_area_rel = |sat: &mut Sat,
