@@ -44,6 +44,18 @@ fn is_vertex_char(c: char) -> bool {
     matches!(c, '+' | '!' | '@' | '#' | '$' | 'X' | '/' | '\\')
 }
 
+/// A horizontal grid line: vertices (`+` or a vertex clue) at both ends.
+fn is_edge_row(l: &str) -> bool {
+    let t = l.trim_start();
+    t.chars().next().is_some_and(is_vertex_char) && t.ends_with(is_vertex_char)
+}
+
+/// A line of cells: vertical separators at both ends.
+fn is_cell_row(l: &str) -> bool {
+    let t = l.trim_start();
+    t.starts_with('|') && t.ends_with('|')
+}
+
 impl Parser {
     pub fn parse<R: std::io::BufRead>(&mut self, reader: R) -> Result<(), ParseError> {
         let mut lines = Vec::new();
@@ -61,33 +73,30 @@ impl Parser {
             return Err(ParseError("empty input".into()));
         }
 
-        self.grid_start = self
-            .lines
-            .iter()
-            .position(|l| {
-                let t = l.trim_start();
-                t.len() >= 3
-                    && t.chars().next().is_some_and(is_vertex_char)
-                    && l.chars().next_back().is_some_and(is_vertex_char)
-                    && t.contains('+')
+        // An edge row need not contain any `+`, as every vertex in it may carry a clue.
+        // Shape bank lines and comments may look like edge rows as well, so the grid starts
+        // at the first edge row followed by a cell row, and rows must alternate from there.
+        let lines = &self.lines;
+        self.grid_start = (1..lines.len())
+            .find(|&i| {
+                lines[i - 1].trim_start().len() >= 3
+                    && is_edge_row(&lines[i - 1])
+                    && is_cell_row(&lines[i])
             })
+            .map(|i| i - 1)
             .ok_or_else(|| ParseError("no grid found".into()))?;
 
-        self.grid_end = self.grid_start;
-        for i in self.grid_start..self.lines.len() {
-            let l = &self.lines[i];
-            let t = l.trim_start();
-            if !t.is_empty()
-                && t.chars().next().is_some_and(is_vertex_char)
-                && l.chars().next_back().is_some_and(is_vertex_char)
-                && t.contains('+')
-                || t.starts_with('|') && l.ends_with('|')
-            {
-                self.grid_end = i;
-            } else {
-                break;
+        let mut end = self.grid_start;
+        while lines.get(end + 1).is_some_and(|l| is_cell_row(l)) {
+            if !lines.get(end + 2).is_some_and(|l| is_edge_row(l)) {
+                return Err(ParseError(format!(
+                    "cell row at line {} is not followed by an edge row",
+                    end + 2
+                )));
             }
+            end += 2;
         }
+        self.grid_end = end;
 
         self.parse_rules(0, self.grid_start);
         self.parse_visual_grid()?;
@@ -989,6 +998,50 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_rows_without_plus() {
+        // Every vertex of the top, middle and bottom edge rows has a watchtower.
+        let p = parse_str(
+            "\
+!---!---!
+| _ . _ |
+@ . $ . @
+| _ . _ |
+!---!---!
+",
+        )
+        .unwrap();
+        assert_eq!(p.grid.rows, 2);
+        assert_eq!(p.grid.cols, 2);
+        assert_eq!(p.puzzle.vertex_clues.len(), 9);
+    }
+
+    #[test]
+    fn grid_after_adjacent_shape_bank() {
+        // Shape lines consist of vertex characters as well, but are not followed by a cell row.
+        let p = parse_str(
+            "\
+shape bank
+##
+#---#---#
+| _ . _ |
++ . + . +
+| _ . _ |
+#---#---#
+# trailing comment #
+",
+        )
+        .unwrap();
+        assert_eq!(p.puzzle.rules.shape_bank.len(), 1);
+        assert_eq!(p.grid.rows, 2);
+        assert_eq!(p.puzzle.vertex_clues.len(), 6);
+    }
+
+    #[test]
+    fn unterminated_grid_errors() {
+        assert!(parse_str("+---+\n| _ |\n+---+\n| _ |\n").is_err());
+    }
 
     fn parse_str(s: &str) -> Result<Parser, ParseError> {
         let mut p = Parser::new();
