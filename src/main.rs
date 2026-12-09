@@ -726,6 +726,26 @@ cell a1 poly
     }
 
     #[test]
+    fn loopy_two_pieces_with_missing_border_cell() {
+        // Missing cells on the bounding-box ring are boundary, not cut edges
+        // (issue #5): piece 2 can be any interior rectangle around the 2nd A.
+        let (count, _) = solve_input(
+            "loopy
+    +---+---+---+
+    | A . _ . _ |
++---+ . + . + . +
+| _ . _ . _ . _ |
++ . + . + . + . +
+| _ . _ . A . _ |
++ . + . + . + . +
+| _ . _ . _ . _ |
++---+---+---+---+
+",
+        );
+        assert_eq!(count, 2);
+    }
+
+    #[test]
     fn no_solution_when_impossible() {
         // 1x2 grid, minimum 4 → impossible
         let (count, output) = solve_input(
