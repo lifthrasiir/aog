@@ -510,38 +510,41 @@ pub fn format_parse_output(parser: &Parser) -> String {
         edges.push((r1, format!("\"{}\": \"{}\"", key, value)));
     }
 
-    // Vertices: (row of top-left cell, "key": "value")
+    // Vertices: (row of top-left cell, "key": "value").  The key names the
+    // cells diagonal to the vertex, `a1+b2`, whether they exist or not; on the
+    // border, where one of them is off the grid, the other alone: `+a2` (top
+    // or left) or `a1+` (bottom or right).  The two corners with neither, top
+    // right and bottom left, use `+` and the cell just past the grid.
     let bridges: HashMap<VertexId, BridgeKind> = puzzle
         .crossbridges
         .iter()
         .map(|b| (b.vertex, b.kind))
         .collect();
+    let pos = |r: usize, c: usize| format!("{}{}", (b'a' + r as u8) as char, c + 1);
     let mut vertices: Vec<(usize, String)> = Vec::new();
-    for i in 1..grid.rows {
-        for j in 1..grid.cols {
-            let tl = grid.cell_id(i - 1, j - 1);
-            let br = grid.cell_id(i, j);
+    for i in 0..=grid.rows {
+        for j in 0..=grid.cols {
             let vid = grid.vertex(i, j);
-            let key = format!("{}+{}", cell_pos_str(grid, tl), cell_pos_str(grid, br));
-            if let Some(&kind) = bridges.get(&vid) {
-                let sym = match kind {
+            let value = if let Some(&kind) = bridges.get(&vid) {
+                match kind {
                     BridgeKind::Slash => "/",
                     BridgeKind::Backslash => "\\\\",
                     BridgeKind::Both => "X",
-                };
-                vertices.push((i - 1, format!("\"{}\": \"{}\"", key, sym)));
-                continue;
-            }
-            if !grid.cell_exists[tl] || !grid.cell_exists[br] {
-                continue;
-            }
-            let Some(&vc) = vertex_clues.get(&vid) else {
+                }
+                .to_string()
+            } else if let Some(&vc) = vertex_clues.get(&vid) {
+                format_vertex_clue(vc.value)
+            } else {
                 continue;
             };
-            vertices.push((
-                i - 1,
-                format!("\"{}\": \"{}\"", key, format_vertex_clue(vc.value)),
-            ));
+            let has_tl = i > 0 && j > 0;
+            let has_br = i < grid.rows && j < grid.cols;
+            let key = match (has_tl, has_br) {
+                (true, true) => format!("{}+{}", pos(i - 1, j - 1), pos(i, j)),
+                (true, false) => format!("{}+", pos(i - 1, j - 1)),
+                (false, _) => format!("+{}", pos(i, j)),
+            };
+            vertices.push((i.saturating_sub(1), format!("\"{}\": \"{}\"", key, value)));
         }
     }
 
@@ -595,4 +598,35 @@ fn format_json_array(items: &[String], indent: &str) -> String {
         body.push('\n');
     }
     format!("[\n{}]", body.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_output_lists_every_vertex_clue() {
+        // `!` on the top border, `@` with a1 and b2 missing (only a2 and b1
+        // around it), `#` on the bottom-right corner, `$` at the bottom-left
+        // corner, which has only b1 around it.
+        let mut p = Parser::new();
+        p.parse(
+            "+---!---+\n\
+             |   | _ |\n\
+             +---@---+\n\
+             | _ |   |\n\
+             $---+---#\n"
+                .as_bytes(),
+        )
+        .unwrap();
+        let out = format_parse_output(&p);
+        for key in [
+            "\"+a2\": \"!\"",
+            "\"a1+b2\": \"@\"",
+            "\"b2+\": \"#\"",
+            "\"+c1\": \"$\"",
+        ] {
+            assert!(out.contains(key), "{key} missing:\n{out}");
+        }
+    }
 }
