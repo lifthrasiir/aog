@@ -163,7 +163,7 @@ fn cell_pos_str(grid: &Grid, cid: CellId) -> String {
     format!("{}{}", (b'a' + r as u8) as char, c + 1)
 }
 
-fn shape_to_grid(shape: &crate::types::Shape) -> String {
+pub(crate) fn shape_to_grid(shape: &crate::types::Shape) -> String {
     let mut rows = vec![vec!['.'; shape.width as usize]; shape.height as usize];
     for &(r, c) in &shape.cells {
         rows[r as usize][c as usize] = '#';

@@ -128,10 +128,14 @@ pub struct Solver {
     /// Cell pairs joined by crossbridges, and the same per cell.
     pub(crate) bridges: Vec<(CellId, CellId)>,
     pub(crate) bridge_adj: Vec<Vec<CellId>>,
+    /// Disconnected shapes left nothing to match (see
+    /// `prefilter_disconnected_shapes`): no solution.
+    pub(crate) shapes_infeasible: bool,
 }
 
 impl Solver {
-    pub fn new(puzzle: Puzzle, grid: Grid) -> Self {
+    pub fn new(mut puzzle: Puzzle, grid: Grid) -> Self {
+        let shapes_infeasible = !shapes::prefilter_disconnected_shapes(&mut puzzle);
         let n = grid.num_edges();
         let nc = grid.num_cells();
 
@@ -272,6 +276,7 @@ impl Solver {
             has_ll_piece_rules,
             bridges,
             bridge_adj,
+            shapes_infeasible,
             puzzle,
             grid,
             edges: vec![EdgeState::Unknown; n],
@@ -370,6 +375,9 @@ impl Solver {
 
     pub fn solve(&mut self) -> usize {
         self.progress.reset(self.start_time);
+        if self.shapes_infeasible {
+            return 0;
+        }
         self.compute_area_bounds();
         self.total_cells = self.grid.total_existing_cells();
 

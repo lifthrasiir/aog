@@ -652,6 +652,80 @@ shape bank T L
     }
 
     #[test]
+    fn disconnected_bank_shapes_are_ignored() {
+        // The game never places a disconnected bank shape: only the four
+        // horizontal I3s remain, not the pair of interlocking zigzags.
+        let (count, _) = solve_input(
+            "shape bank
+###
+
+#.#
+.#.
+
++---+---+---+---+---+---+
+| _ . _ . _ . _ . _ . _ |
++ . + . + . + . + . + . +
+| _ . _ . _ . _ . _ . _ |
++---+---+---+---+---+---+
+",
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn all_disconnected_bank_shapes_mean_no_solution() {
+        let (count, _) = solve_input(
+            "shape bank
+#.#
+.#.
+
++---+---+---+---+---+---+
+| _ . _ . _ . _ . _ . _ |
++ . + . + . + . + . + . +
+| _ . _ . _ . _ . _ . _ |
++---+---+---+---+---+---+
+",
+        );
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn disconnected_polyomino_clue_means_no_solution() {
+        let (count, _) = solve_input(
+            "+---+---+---+---+---+---+
+| _ . _ . _ . _ . _ . _ |
++ . + . + . + . + . + . +
+| _ . _ . _ . _ . _ . _ |
++---+---+---+---+---+---+
+cell a1 poly
+#.#
+.#.
+",
+        );
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn crossbridges_keep_diagonally_connected_bank_shapes() {
+        // `#.#` stays disconnected even with crossbridges and is dropped.
+        let (count, _) = solve_input(
+            "shape bank
+#.
+.#
+
+#.#
+
++---+---+
+| _ | _ |
++---X---+
+| _ | _ |
++---+---+
+",
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn no_solution_when_impossible() {
         // 1x2 grid, minimum 4 → impossible
         let (count, output) = solve_input(

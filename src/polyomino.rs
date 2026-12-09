@@ -270,6 +270,31 @@ fn poly_rec(
     }
 }
 
+/// Whether the cells of a shape form one group, joined orthogonally or, with
+/// `diagonal`, also diagonally (as crossbridges may join them).
+pub fn is_connected(shape: &Shape, diagonal: bool) -> bool {
+    let Some(&first) = shape.cells.first() else {
+        return false;
+    };
+    let cells: HashSet<(i32, i32)> = shape.cells.iter().copied().collect();
+    let mut seen = HashSet::from([first]);
+    let mut stack = vec![first];
+    while let Some((r, c)) = stack.pop() {
+        for dr in -1..=1 {
+            for dc in -1..=1 {
+                if (dr, dc) == (0, 0) || (!diagonal && dr != 0 && dc != 0) {
+                    continue;
+                }
+                let n = (r + dr, c + dc);
+                if cells.contains(&n) && seen.insert(n) {
+                    stack.push(n);
+                }
+            }
+        }
+    }
+    seen.len() == cells.len()
+}
+
 /// Check if a Shape fills its bounding box completely (is rectangular).
 pub fn is_rectangular_shape(shape: &Shape) -> bool {
     if shape.cells.is_empty() {

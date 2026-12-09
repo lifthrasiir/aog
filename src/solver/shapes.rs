@@ -1,6 +1,6 @@
 use super::Solver;
 use crate::polyomino::{self, canonical, Rotation};
-use crate::types::{CellClue, Shape};
+use crate::types::{CellClue, Puzzle, Shape};
 use std::collections::{BTreeSet, HashSet};
 
 /// Precomputed shape bank data for piece-based search.
@@ -20,6 +20,40 @@ impl ShapeSearchState {
             canonicals: Vec::new(),
         }
     }
+}
+
+/// The game never matches a piece against a disconnected shape, yet its
+/// editor lets one into the shape bank or a polyomino clue. Drops such shapes
+/// from the bank with a warning; returns false when nothing can match any
+/// more (every bank shape, or some polyomino clue, is disconnected). Shapes
+/// count as connected diagonally too when the puzzle has crossbridges.
+pub(crate) fn prefilter_disconnected_shapes(puzzle: &mut Puzzle) -> bool {
+    let diagonal = !puzzle.crossbridges.is_empty();
+    let warn = |what: &str, s: &Shape| {
+        eprintln!(
+            "Warning: ignoring disconnected {what} {}",
+            crate::formatter::shape_to_grid(s).replace('\n', "/")
+        );
+    };
+    let bank = &mut puzzle.rules.shape_bank;
+    let had_bank = !bank.is_empty();
+    bank.retain(|s| {
+        let ok = polyomino::is_connected(s, diagonal);
+        if !ok {
+            warn("bank shape", s);
+        }
+        ok
+    });
+    let mut feasible = !had_bank || !bank.is_empty();
+    for cl in &puzzle.cell_clues {
+        if let CellClue::Polyomino { shape, .. } = cl {
+            if !polyomino::is_connected(shape, diagonal) {
+                warn("polyomino clue", shape);
+                feasible = false;
+            }
+        }
+    }
+    feasible
 }
 
 impl Solver {
