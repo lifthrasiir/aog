@@ -555,6 +555,43 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
             row[nc] = Some('+');
         }
     }
+    // Likewise the grid lines inside a run of empty columns touch no cell, and
+    // the parser would merge the run into one column.  Mark them in the gap,
+    // on the edge row closest to the vertices flanking the run (the topmost
+    // shared row when both sides overlap, else midway between them, next to
+    // the frame of an empty row if possible).
+    let col_empty = |c: usize| !(0..nr).any(|r| e(r as isize, c as isize));
+    let row_empty = |r: usize| !(0..nc).any(|c| e(r as isize, c as isize));
+    let by_frame = |r: usize| (r > 0 && row_empty(r - 1)) || (r < nr && row_empty(r));
+    let mut x = 1;
+    while x < nc {
+        if !(col_empty(x - 1) && col_empty(x)) {
+            x += 1;
+            continue;
+        }
+        let x0 = x;
+        while x + 1 < nc && col_empty(x) && col_empty(x + 1) {
+            x += 1;
+        }
+        let (a, b) = (x0 - 1, x + 1);
+        let dist = |line: usize, r: usize| {
+            (0..=nr)
+                .filter(|&q| vx[q][line].is_some())
+                .map(|q| q.abs_diff(r))
+                .min()
+                .unwrap_or(usize::MAX)
+        };
+        let r = (0..=nr)
+            .min_by_key(|&r| {
+                let (da, db) = (dist(a, r), dist(b, r));
+                (da.max(db), da.saturating_add(db), !by_frame(r))
+            })
+            .unwrap();
+        for line in x0..=x {
+            vx[r][line] = Some('+');
+        }
+        x += 1;
+    }
     // Column widths.
     let mut w = vec![3usize; nc];
     for c in 0..nc {
@@ -800,6 +837,73 @@ mod tests {
         let text = convert(&puz, "sample.puz").unwrap();
         assert!(text.contains("|    _     g 8o<2>_ |\n"), "\n{text}");
         assert!(text.contains("| N1S0W0E1<1>_  . 2 |\n"), "\n{text}");
+    }
+
+    fn parse_converted(puz: &str) -> (String, Parser) {
+        let text = convert(puz, "gap.puz").unwrap();
+        let mut p = Parser::new();
+        p.parse(text.as_bytes()).unwrap();
+        (text, p)
+    }
+
+    #[test]
+    fn keeps_consecutive_empty_columns() {
+        // Columns 3 and 4 are empty: the grid line between them has no cell
+        // around it, yet the parser must still see two columns there.
+        let head = "VERSION 1\nDIMENSIONS 7 2\nPUZZLE\n";
+        let (text, p) = parse_converted(&format!(
+            "{head}\
+             +--+--+--+     +--+--+\n\
+             |..|..|..|     |..|02|\n\
+             +--+--+--+     +--+--+\n\
+             |..|..|..|     |..|..|\n\
+             +--+--+--+     +--+--+\n"
+        ));
+        assert_eq!((p.grid.rows, p.grid.cols), (2, 7), "\n{text}");
+        assert!(p.grid.cell_exists[p.grid.cell_id(0, 6)]);
+        assert!(!p.grid.cell_exists[p.grid.cell_id(0, 4)]);
+
+        // Diagonally apart, with an empty row in between as well.
+        let head = "VERSION 1\nDIMENSIONS 7 3\nPUZZLE\n";
+        let (text, p) = parse_converted(&format!(
+            "{head}\
+             +--+--+--+\n\
+             |..|..|..|\n\
+             +--+--+--+\n\
+             \n\
+             \x20              +--+--+\n\
+             \x20              |..|..|\n\
+             \x20              +--+--+\n"
+        ));
+        assert_eq!((p.grid.rows, p.grid.cols), (3, 7), "\n{text}");
+        assert!(p.grid.cell_exists[p.grid.cell_id(2, 5)]);
+        assert!(!p.grid.cell_exists[p.grid.cell_id(2, 4)]);
+
+        // Edge rows 2 and 3 are equally far from both sides; the marker goes
+        // to row 3, next to the frame of the empty row.
+        let head = "VERSION 1\nDIMENSIONS 7 5\nPUZZLE\n";
+        let (text, p) = parse_converted(&format!(
+            "{head}\
+             +--+--+--+\n\
+             |..|..|..|\n\
+             +--+--+--+\n\
+             |..|\n\
+             +--+\n\
+             |..|\n\
+             +--+\n\
+             \n\
+             \x20              +--+--+\n\
+             \x20              |..|..|\n\
+             \x20              +--+--+\n"
+        ));
+        assert_eq!((p.grid.rows, p.grid.cols), (5, 7), "\n{text}");
+        // The empty row is the cell row consisting of its frame only.
+        let lines: Vec<&str> = text.lines().collect();
+        let i = lines
+            .iter()
+            .position(|l| l.len() > 1 && l.starts_with('|') && l[1..].trim() == "|")
+            .unwrap();
+        assert_eq!(lines[i - 1].matches('+').count(), 3, "\n{text}");
     }
 
     #[test]
