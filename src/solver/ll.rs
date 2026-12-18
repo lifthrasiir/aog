@@ -1,13 +1,15 @@
 //! Clues and rules of the first DLC (LL): etched cells (balance,
 //! submatch, sectioned), anchors, calipers, replicas and crossbridges.
 //!
-//! Interpretations of the unclear points (see CLAUDE.md):
-//! - a crossbridge vertex is not a cross-shaped junction for bricky;
-//! - shape comparisons see only the cell set, not the bridges;
+//! Interpretations (see CLAUDE.md), confirmed unless noted:
+//! - a crossbridge vertex is a cross-shaped junction for bricky;
+//! - shape comparisons see only the cell set: not the etching, nor the
+//!   bridges (unconfirmed);
 //! - anchors need at least one contact;
 //! - replica pieces of one letter are identical up to translation (shape
 //!   and orientation, as the DLC describes it); pieces of different
-//!   letters differ up to translation (a rotated copy counts as different);
+//!   letters differ up to translation (a rotated copy counts as different;
+//!   unconfirmed);
 //! - etched cells are not clue cells for solitude;
 //! - see the constants below for the rest.
 
@@ -16,7 +18,7 @@ use crate::grid::Grid;
 use crate::polyomino;
 use crate::types::*;
 
-/// Sections connect through crossbridges.
+/// Sections connect through crossbridges (confirmed).
 pub(crate) const SECTIONS_THROUGH_BRIDGES: bool = true;
 /// Submatch compares sections up to reflection, not only rotation.
 pub(crate) const SUBMATCH_REFLECT: bool = true;
@@ -335,8 +337,9 @@ mod tests {
         assert_eq!(pieces.len(), 2);
         assert!(pieces.iter().all(|p| p.area == 2));
         assert!(valid(g, EdgeState::Cut));
-        // A crossbridge vertex is no cross-shaped junction.
-        assert!(valid(&format!("bricky\n{g}"), EdgeState::Cut));
+        // A crossbridge vertex is a cross-shaped junction all the same.
+        assert!(!valid(&format!("bricky\n{g}"), EdgeState::Cut));
+        assert_eq!(count(&format!("bricky\n{g}")), 0);
         assert_eq!(count(g), 1);
         assert_eq!(count(&format!("precision 1\n{g}")), 0);
     }

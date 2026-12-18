@@ -151,8 +151,8 @@ impl Solver {
     }
 
     /// Bricky forbids 4 split edges at a vertex, loopy forbids 3. Edges along the
-    /// grid border or next to a missing cell count as split. A crossbridge
-    /// vertex is no junction.
+    /// grid border or next to a missing cell count as split, and so do the
+    /// pre-cut edges around a crossbridge (hence no crossbridges under bricky).
     fn validate_junctions(&self, cell_piece: &[usize]) -> bool {
         let (bricky, loopy) = (self.puzzle.rules.bricky, self.puzzle.rules.loopy);
         if !bricky && !loopy {
@@ -175,14 +175,6 @@ impl Solver {
                     if (a.is_some() || b.is_some()) && a != b {
                         splits += 1;
                     }
-                }
-                if self
-                    .puzzle
-                    .crossbridges
-                    .iter()
-                    .any(|b| b.vertex == self.grid.vertex(i, j))
-                {
-                    continue;
                 }
                 if (bricky && splits == 4) || (loopy && splits == 3) {
                     return false;
