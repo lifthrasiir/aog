@@ -145,7 +145,7 @@ impl Solver {
     }
 
     /// Sections of a piece: maximal connected groups of etched cells, or
-    /// of unetched cells.
+    /// of pristine cells.
     pub(crate) fn sections(&self, cells: &[CellId]) -> Vec<Vec<CellId>> {
         let mut sorted = cells.to_vec();
         sorted.sort_unstable();
@@ -345,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn sections_split_etched_from_unetched() {
+    fn sections_split_etched_from_pristine() {
         let alt = "+---+---+---+---+\n|%_%. _ .%_%. _ |\n+---+---+---+---+\n";
         assert!(valid(&format!("sectioned 4\n{alt}"), EdgeState::Uncut));
         assert!(!valid(&format!("sectioned 3\n{alt}"), EdgeState::Uncut));

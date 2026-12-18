@@ -79,7 +79,7 @@ impl PalisadeKind {
     }
 }
 
-/// Balance clue: etched cells against unetched cells in the piece.
+/// Balance clue: etched cells against pristine cells in the piece.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BalanceKind {
     /// `(`: more etched cells
@@ -92,11 +92,11 @@ pub enum BalanceKind {
 
 impl BalanceKind {
     pub fn holds(self, etched: usize, area: usize) -> bool {
-        let unetched = area - etched;
+        let pristine = area - etched;
         match self {
-            Self::MoreEtched => etched > unetched,
-            Self::FewerEtched => etched < unetched,
-            Self::Half => etched == unetched,
+            Self::MoreEtched => etched > pristine,
+            Self::FewerEtched => etched < pristine,
+            Self::Half => etched == pristine,
         }
     }
 }
