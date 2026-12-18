@@ -12,6 +12,14 @@
 //! `#` pre-cut, vertex digits watchtower, `P1`-`P5` rose A-E, `S<n>` the
 //! polyomino `SHAPE n`, `F0 F1 F2 F3 F4 F7` = `p0 p1 p= p3 p4 p2`, compass
 //! `U/D/L/R` = `N/S/W/E`, two digits an area number.  Missing cells are blank.
+//!
+//! The LL DLC adds a `CELL_TYPES` grid between `PUZZLE` and `SOLUTION` (`#`
+//! etched, `.` pristine, blank missing), crossbridges as `X` vertices, and
+//! cell tokens `B+ B- B=` balance `( ) ()`, `AV AH AS` calipers `<!> <-> <#>`,
+//! `C<letter>` replica, `EU ED EL ER` anchors `^ v < >`, lowercase `Eu Ed El
+//! Er` balloons, `<NN>S`/`<NN>U` area affinity `N)`/`(N` and
+//! `S<n>S`/`S<n>U` polyomino affinity (etched/pristine); `SHADED` and
+//! `UNSHADED` in rule names mean etched and pristine.
 
 use crate::polyomino;
 use std::collections::BTreeMap;
@@ -61,6 +69,23 @@ const FLAG_RULES: &[(&str, &str)] = &[
     ("ONLY_RECTANGLES", "boxy"),
     ("ONE_SYMBOL_PER_REGION", "solitude"),
     ("ADJACENT_SHAPES_DIFFERENT", "mingle shape"),
+    ("PEDANTIC", "meticulous"),
+    ("ALL_SUBREGION_SHAPES_SAME", "submatch"),
+    ("ONLY_SHADED_RECTANGLES", "etched boxy"),
+    ("NO_SHADED_RECTANGLES", "etched non-boxy"),
+    ("ONLY_UNSHADED_RECTANGLES", "pristine boxy"),
+    ("NO_UNSHADED_RECTANGLES", "pristine non-boxy"),
+];
+
+/// Header rules with one numeric argument.
+const ARG_RULES: &[(&str, &str)] = &[
+    ("SUBREGION_COUNT", "sectioned"),
+    ("SHADED_AREA_EQUALS", "etched precision"),
+    ("SHADED_AREA_AT_LEAST", "etched minimum"),
+    ("SHADED_AREA_AT_MOST", "etched maximum"),
+    ("UNSHADED_AREA_EQUALS", "pristine precision"),
+    ("UNSHADED_AREA_AT_LEAST", "pristine minimum"),
+    ("UNSHADED_AREA_AT_MOST", "pristine maximum"),
 ];
 
 /// Character at `i`, or a space past the end of the line.
@@ -99,12 +124,15 @@ struct Puz {
     comments: Vec<String>,
     shapes: BTreeMap<usize, Vec<String>>,
     bank: Vec<usize>,
-    flags: Vec<String>,
+    /// Rules in file order: a bare flag, or an `ARG_RULES` key with its number.
+    flags: Vec<(String, Option<usize>)>,
     area_equals: Option<usize>,
     area_at_least: Option<usize>,
     area_at_most: Option<usize>,
     /// Raw cell token, blank for a missing cell.
     cell: Vec<Vec<String>>,
+    /// Etched cells (`CELL_TYPES`).
+    etched: Vec<Vec<bool>>,
     /// Separator between (r, c-1) and (r, c), c in 0..=cols.
     vsep: Vec<Vec<char>>,
     /// Segment between (r-1, c) and (r, c), r in 0..=rows.
@@ -130,6 +158,7 @@ impl Puz {
             area_at_least: None,
             area_at_most: None,
             cell: vec![],
+            etched: vec![],
             vsep: vec![],
             hsep: vec![],
             vert: vec![],
@@ -176,11 +205,15 @@ impl Puz {
                 "DIFFICULTY" => p.difficulty = Some(line[k.len()..].trim().to_string()),
                 "COMMENT" => p.comments.push(line[k.len()..].trim().to_string()),
                 "VERSION" | "PUZZLE_VERSION" => {}
+                _ if ARG_RULES.iter().any(|(r, _)| *r == k) => {
+                    p.flags
+                        .push((k.to_string(), Some(num(w.get(1).copied(), line)?)));
+                }
                 _ if w.len() == 1
                     && k.bytes()
                         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') =>
                 {
-                    p.flags.push(k.to_string());
+                    p.flags.push((k.to_string(), None));
                 }
                 _ => return err!("unknown header line {line:?}"),
             }
@@ -205,6 +238,26 @@ impl Puz {
             i += 1;
         }
         p.parse_grid(&grid)?;
+        p.etched = vec![vec![false; p.cols]; p.rows];
+        if i < lines.len() && lines[i].trim_end() == "CELL_TYPES" {
+            if i + 1 + p.rows > lines.len() {
+                return err!("truncated CELL_TYPES");
+            }
+            for r in 0..p.rows {
+                let l: Vec<char> = lines[i + 1 + r].chars().collect();
+                for c in 0..p.cols {
+                    match at(&l, c) {
+                        '#' => p.etched[r][c] = true,
+                        '.' | ' ' => {}
+                        ch => return err!("unknown cell type {ch:?}"),
+                    }
+                }
+            }
+            i += 1 + p.rows;
+            while i < lines.len() && lines[i].trim_end().is_empty() {
+                i += 1;
+            }
+        }
         if i < lines.len() && lines[i].trim_end() == "SOLUTION" && i + 1 + n <= lines.len() {
             let sol: Vec<Vec<char>> = lines[i + 1..i + 1 + n]
                 .iter()
@@ -259,6 +312,16 @@ impl Puz {
                     slice(l, p, p + 3)
                 } else {
                     slice(l, p, p + 2)
+                };
+                // Affinity suffix: `S<n>S`, `S<n>U`, `<NN>S`, `<NN>U`.
+                let tc: Vec<char> = tok.chars().collect();
+                let tok = if matches!(at(l, p + tc.len()), 'S' | 'U')
+                    && (tc[0] == 'S' || tc[0].is_ascii_digit())
+                    && tc[1..].iter().all(char::is_ascii_digit)
+                {
+                    slice(l, p, p + tc.len() + 1)
+                } else {
+                    tok
                 };
                 p += tok.chars().count();
                 self.cell[r][c] = tok;
@@ -317,6 +380,19 @@ impl Puz {
                     }
                     if r > 0 && !sh[r][c] {
                         nbrs.push((r - 1, c));
+                    }
+                    // Crossbridges at the four corners.
+                    for (dr, dc) in [(-1isize, -1isize), (-1, 1), (1, -1), (1, 1)] {
+                        let (vr, vc) = (r + (dr > 0) as usize, c + (dc > 0) as usize);
+                        let (r2, c2) = (r as isize + dr, c as isize + dc);
+                        if self.vert[vr][vc] == 'X'
+                            && r2 >= 0
+                            && c2 >= 0
+                            && (r2 as usize) < rr
+                            && (c2 as usize) < cc
+                        {
+                            nbrs.push((r2 as usize, c2 as usize));
+                        }
                     }
                     for (r2, c2) in nbrs {
                         if self.exists(r2, c2) && pid[r2][c2].is_none() {
@@ -418,11 +494,56 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
                 _ if tc.len() == 2 && tc[0] == 'P' && ('1'..='5').contains(&tc[1]) => {
                     ((b'A' + (tc[1] as u8 - b'1')) as char).to_string()
                 }
+                "B+" => "(".to_string(),
+                "B-" => ")".to_string(),
+                "B=" => "()".to_string(),
+                "AV" => "<!>".to_string(),
+                "AH" => "<->".to_string(),
+                "AS" => "<#>".to_string(),
+                _ if tc.len() == 2 && tc[0] == 'C' && tc[1].is_ascii_uppercase() => {
+                    format!("[{}]", tc[1])
+                }
+                _ if tc.len() == 2 && tc[0] == 'E' && "UDLRudlr".contains(tc[1]) => {
+                    let dir = match tc[1].to_ascii_uppercase() {
+                        'U' => '^',
+                        'D' => 'v',
+                        'L' => '<',
+                        _ => '>',
+                    };
+                    if tc[1].is_ascii_lowercase() {
+                        format!("!{dir}")
+                    } else {
+                        dir.to_string()
+                    }
+                }
                 _ if tc.len() == 2 && tc.iter().all(char::is_ascii_digit) => {
                     t.parse::<usize>().unwrap().to_string()
                 }
-                _ if tc.len() >= 2 && tc[0] == 'S' && tc[1..].iter().all(char::is_ascii_digit) => {
-                    let id: usize = t[1..].parse().unwrap();
+                _ if tc.len() == 3
+                    && tc[..2].iter().all(char::is_ascii_digit)
+                    && matches!(tc[2], 'S' | 'U') =>
+                {
+                    let n: usize = t[..2].parse().unwrap();
+                    if tc[2] == 'S' {
+                        format!("{n})")
+                    } else {
+                        format!("({n}")
+                    }
+                }
+                _ if tc.len() >= 2
+                    && tc[0] == 'S'
+                    && tc[1].is_ascii_digit()
+                    && tc[1..tc.len() - 1].iter().all(char::is_ascii_digit)
+                    && (tc[tc.len() - 1].is_ascii_digit()
+                        || matches!(tc[tc.len() - 1], 'S' | 'U')) =>
+                {
+                    // Plain polyomino, or affinity with an `S`/`U` suffix.
+                    let (digits, aff) = match tc[tc.len() - 1] {
+                        'S' => (&t[1..t.len() - 1], Some(')')),
+                        'U' => (&t[1..t.len() - 1], Some('(')),
+                        _ => (&t[1..], None),
+                    };
+                    let id: usize = digits.parse().unwrap();
                     let Some(lines) = p.shapes.get(&id) else {
                         return err!("cell {} refers to unknown SHAPE {id}", addr(r, c));
                     };
@@ -430,10 +551,15 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
                     if shape.cells.is_empty() {
                         return err!("SHAPE {id} is empty");
                     }
+                    let (pre, post) = match aff {
+                        Some('(') => ("(", ""),
+                        Some(_) => ("", ")"),
+                        None => ("", ""),
+                    };
                     match polyomino::shape_name(&shape) {
-                        Some(name) => name.to_string(),
+                        Some(name) => format!("{pre}{name}{post}"),
                         None => {
-                            supp.push(format!("cell {} poly", addr(r, c)));
+                            supp.push(format!("cell {} {pre}poly{post}", addr(r, c)));
                             supp.extend(shape_text(lines));
                             supp.push(String::new());
                             "_".to_string()
@@ -457,7 +583,11 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
                     _ => return err!("unknown cell token {t:?}"),
                 },
             };
-            content[r][c] = s;
+            content[r][c] = if p.etched[r + r0][c + c0] {
+                format!("%{s}%")
+            } else {
+                s
+            };
         }
     }
 
@@ -527,6 +657,7 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
                 '2' => '@',
                 '3' => '#',
                 '4' => '$',
+                'X' => 'X',
                 ch => return err!("unknown vertex {ch:?}"),
             });
         }
@@ -621,10 +752,12 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
     if let Some(n) = p.area_at_most {
         out.push(format!("maximum {n}"));
     }
-    for f in &p.flags {
-        match FLAG_RULES.iter().find(|(k, _)| k == f) {
-            Some((_, rule)) => out.push(rule.to_string()),
-            None => return err!("unknown flag {f}"),
+    for (f, arg) in &p.flags {
+        let table = if arg.is_some() { ARG_RULES } else { FLAG_RULES };
+        match (table.iter().find(|(k, _)| k == f), arg) {
+            (Some((_, rule)), Some(n)) => out.push(format!("{rule} {n}")),
+            (Some((_, rule)), None) => out.push(rule.to_string()),
+            (None, _) => return err!("unknown flag {f}"),
         }
     }
     if !p.bank.is_empty() {
@@ -716,7 +849,13 @@ pub fn convert(text: &str, src: &str) -> Result<String, PuzError> {
                 let any = [(-1, -1), (-1, 0), (0, -1), (0, 0)]
                     .iter()
                     .any(|&(dr, dc)| l(r + dr, c + dc).is_some());
-                line.push(if any { '+' } else { ' ' });
+                line.push(if !any {
+                    ' '
+                } else if p.vert[r as usize + r0][c as usize + c0] == 'X' {
+                    'X'
+                } else {
+                    '+'
+                });
                 if c < nc as isize {
                     let (a, b) = (l(r - 1, c), l(r, c));
                     let ch = if (a.is_some() || b.is_some()) && a != b {
@@ -904,6 +1043,91 @@ mod tests {
             .position(|l| l.len() > 1 && l.starts_with('|') && l[1..].trim() == "|")
             .unwrap();
         assert_eq!(lines[i - 1].matches('+').count(), 3, "\n{text}");
+    }
+
+    #[test]
+    fn convert_ll_supported() {
+        // Etched cells, a crossbridge joining a1-b2 and a2-b1, and the LL
+        // clues and rules the solver knows.
+        let puz = concat!(
+            "VERSION 1\r\n",
+            "DIMENSIONS 2 2\r\n",
+            "ALL_SUBREGION_SHAPES_SAME\r\n",
+            "SUBREGION_COUNT 1\r\n",
+            "PUZZLE\r\n",
+            "+--+--+\r\n",
+            "|B+#AS|\r\n",
+            "+##X##+\r\n",
+            "|CA#EU|\r\n",
+            "+--+--+\r\n",
+            "CELL_TYPES\r\n",
+            "#.\r\n",
+            ".#\r\n",
+            "SOLUTION\r\n",
+            "+##+##+\r\n",
+            "#  #  #\r\n",
+            "+##+##+\r\n",
+            "#  #  #\r\n",
+            "+##+##+\r\n",
+        );
+        let text = convert(puz, "ll.puz").unwrap();
+        for want in [
+            "submatch\n",
+            "sectioned 1\n",
+            "| %(% | <#> |",
+            "X",
+            "| [A] | %^% |",
+            "# | 1 | 2 |",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in\n{text}");
+        }
+        let mut p = Parser::new();
+        p.parse(text.as_bytes()).unwrap();
+        assert_eq!(p.puzzle.crossbridges.len(), 1);
+        assert_eq!(p.puzzle.etched.iter().filter(|&&e| e).count(), 2);
+        assert_eq!(p.puzzle.cell_clues.len(), 4);
+        let sol = p.parse_solution_edges().expect("solution parsed");
+        assert!(crate::solver::validate_parsed_solution(
+            &p.puzzle,
+            &p.grid,
+            &p.pre_cut_edges,
+            &sol
+        ));
+    }
+
+    #[test]
+    fn convert_ll_unsupported() {
+        // Clues and rules the solver does not know yet still convert.
+        let puz = concat!(
+            "VERSION 1\n",
+            "SHAPE 1 1\n",
+            "##\n",
+            "SHAPE 2 1\n",
+            "#  #\n",
+            "DIMENSIONS 3 2\n",
+            "PEDANTIC\n",
+            "NO_SHADED_RECTANGLES\n",
+            "SHADED_AREA_EQUALS 2\n",
+            "UNSHADED_AREA_AT_MOST 3\n",
+            "PUZZLE\n",
+            "+--+--+--+\n",
+            "|02S|03U|Eu|\n",
+            "+--+--+--+\n",
+            "|S1S|S2U|El|\n",
+            "+--+--+--+\n",
+        );
+        let text = convert(puz, "ll.puz").unwrap();
+        for want in [
+            "meticulous\netched non-boxy\netched precision 2\npristine maximum 3\n",
+            " 2) ",
+            " (3 ",
+            " !^ ",
+            " !< ",
+            " oo) ",
+            "cell b2 (poly\n#..#\n",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in\n{text}");
+        }
     }
 
     #[test]
