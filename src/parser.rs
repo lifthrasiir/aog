@@ -98,13 +98,13 @@ impl Parser {
         }
         self.grid_end = end;
 
-        self.parse_rules(0, self.grid_start);
+        self.parse_rules(0, self.grid_start)?;
         self.parse_visual_grid()?;
         self.parse_supplementary(self.grid_end + 1);
         Ok(())
     }
 
-    fn parse_rules(&mut self, from: usize, to: usize) {
+    fn parse_rules(&mut self, from: usize, to: usize) -> Result<(), ParseError> {
         let mut i = from;
         while i < to {
             let mut line = self.lines[i].clone();
@@ -156,9 +156,19 @@ impl Parser {
                 self.puzzle.rules.sectioned = rest.trim().parse().ok();
             } else if line == "shape bank" || line.starts_with("shape bank ") {
                 self.parse_shape_bank(&mut i);
+            } else if line == "meticulous"
+                || line.starts_with("etched ")
+                || line.starts_with("pristine ")
+            {
+                // Known LL rules the solver cannot enforce yet: refuse rather
+                // than silently solve a different puzzle.
+                return Err(ParseError(format!("rule `{line}` is not supported yet")));
+            } else {
+                return Err(ParseError(format!("unknown rule `{line}`")));
             }
             i += 1;
         }
+        Ok(())
     }
 
     fn parse_shape_bank(&mut self, idx: &mut usize) {
@@ -1310,6 +1320,20 @@ bricky # make it bricky
             panic!("expected Polyomino");
         };
         assert_eq!(shape.cells.len(), 4); // T tetromino
+    }
+
+    #[test]
+    fn rejects_unknown_rules() {
+        let grid = "+---+\n| _ |\n+---+\n";
+        assert!(parse_str(&format!("bricky\n{grid}")).is_ok());
+        for rule in [
+            "meticulous",
+            "etched precision 2",
+            "pristine boxy",
+            "brickly",
+        ] {
+            assert!(parse_str(&format!("{rule}\n{grid}")).is_err(), "{rule}");
+        }
     }
 
     #[test]
