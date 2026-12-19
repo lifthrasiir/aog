@@ -342,6 +342,8 @@ mod tests {
         assert_eq!(count(&format!("bricky\n{g}")), 0);
         assert_eq!(count(g), 1);
         assert_eq!(count(&format!("precision 1\n{g}")), 0);
+        // Bridged diagonal pairs are no rectangles.
+        assert_eq!(count(&format!("non-boxy\n{g}")), 1);
     }
 
     #[test]

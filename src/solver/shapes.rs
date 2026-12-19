@@ -80,7 +80,9 @@ impl Solver {
             hi = hi.min(bank_max);
         }
         if r.non_boxy {
-            lo = lo.max(3);
+            // Monominoes and dominoes are rectangles, but a crossbridge
+            // makes a diagonal pair that is not.
+            lo = lo.max(if self.bridges.is_empty() { 3 } else { 2 });
         }
         if r.match_all {
             let nc = self.grid.num_cells();
