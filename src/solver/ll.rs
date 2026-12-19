@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn ll_searches_keep_every_solution() {
-        let cases: [(&str, &[&[&str]]); 35] = [
+        let cases: [(&str, &[&[&str]]); 39] = [
             (
                 "maximum 2",
                 &[&["<!>", "_", "_"], &["_", "_", "_"], &["<->", "_", "<!>"]],
@@ -1063,6 +1063,39 @@ mod tests {
             (
                 "etched minimum 1\npristine maximum 1",
                 &[&["*_", "_", "*_"], &["_", "*_", "_"], &["*_", "_", "*_"]],
+            ),
+            // Half of every piece etched.
+            (
+                "submatch\nsectioned 2",
+                &[
+                    &["*_", "*_", "*_", "4"],
+                    &["_", "_", "_", "_"],
+                    &["*_", "*_", "_", "*_"],
+                ],
+            ),
+            (
+                "submatch\nsectioned 2",
+                &[
+                    &["(1", "*_", "_", "*_"],
+                    &["*_", "*_", "*_", "_"],
+                    &["*_", "_", "_", "_"],
+                ],
+            ),
+            (
+                "submatch\nsectioned 2",
+                &[
+                    &["*_", "_", "*_", "_"],
+                    &["_", "6", "_", "*_"],
+                    &["_", "*1)", "*_", "*_"],
+                ],
+            ),
+            (
+                "submatch\nsectioned 2",
+                &[
+                    &["(o", "*_", "_", "*_"],
+                    &["*_", "*_", "*_", "_"],
+                    &["*_", "_", "_", "_"],
+                ],
             ),
             // As many edges between the kinds as the sections need.
             (

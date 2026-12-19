@@ -170,6 +170,14 @@ impl Solver {
         if implied > 0 {
             tracing::info!(implied, "area clues implied by LL clues");
         }
+        let implied = if derive {
+            ll_derive::add_implied_affinities(&mut puzzle, &ll_counts)
+        } else {
+            0
+        };
+        if implied > 0 {
+            tracing::info!(implied, "affinity clues implied by area clues");
+        }
         let n = grid.num_edges();
         let nc = grid.num_cells();
 

@@ -3,6 +3,10 @@
 //! etched/pristine rules bound the area and the other way round, and a
 //! clue that fixes one count of its piece may fix the area as well (which
 //! is then added as an area clue, used by every strategy).
+//!
+//! Under submatch and sectioned 2 a piece is two congruent sections, one of
+//! each kind, so every piece is as much etched as pristine: an area clue
+//! then fixes both counts (added as area affinity clues).
 
 use crate::types::*;
 
@@ -13,6 +17,8 @@ pub(crate) struct CountRanges {
     pub(crate) area: (usize, usize),
     pub(crate) etched: (usize, usize),
     pub(crate) pristine: (usize, usize),
+    /// Every piece has as many etched as pristine cells.
+    pub(crate) half: bool,
 }
 
 impl CountRanges {
@@ -34,6 +40,7 @@ impl CountRanges {
             area,
             etched: range(&rules.etched_rules, etched),
             pristine: range(&rules.pristine_rules, pristine),
+            half: rules.submatch && rules.sectioned == Some(2),
         };
         // Two sections or more: both kinds, and a cell per section.
         if let Some(n) = rules.sectioned.filter(|&n| n >= 2) {
@@ -49,6 +56,13 @@ impl CountRanges {
             r.etched.1 = r.etched.1.min(r.area.1.saturating_sub(r.pristine.0));
             r.pristine.0 = r.pristine.0.max(r.area.0.saturating_sub(r.etched.1));
             r.pristine.1 = r.pristine.1.min(r.area.1.saturating_sub(r.etched.0));
+            if r.half {
+                let lo = r.etched.0.max(r.pristine.0).max(r.area.0.div_ceil(2));
+                let hi = r.etched.1.min(r.pristine.1).min(r.area.1 / 2);
+                r.etched = (lo, hi);
+                r.pristine = (lo, hi);
+                r.area = (r.area.0.max(2 * lo), r.area.1.min(2 * hi));
+            }
             if r == old {
                 return r;
             }
@@ -59,6 +73,10 @@ impl CountRanges {
     pub(crate) fn clue_area(&self, clue: &CellClue) -> Option<usize> {
         let other = |etched: bool| if etched { self.pristine } else { self.etched };
         let (lo, hi) = match clue {
+            CellClue::AreaAffinity { value, .. } if self.half => (2 * value, 2 * value),
+            CellClue::PolyAffinity { shape, .. } if self.half => {
+                (2 * shape.cells.len(), 2 * shape.cells.len())
+            }
             CellClue::AreaAffinity { etched, value, .. } => {
                 let o = other(*etched);
                 (value + o.0, value + o.1)
@@ -103,6 +121,40 @@ pub(crate) fn add_implied_areas(puzzle: &mut Puzzle, ranges: &CountRanges) -> us
             })
         })
         .collect();
+    let added = implied.len();
+    puzzle.cell_clues.extend(implied);
+    added
+}
+
+/// Under `ranges.half`, add area affinity clues of both kinds (half the
+/// area each) for every area clue. Returns how many were added.
+pub(crate) fn add_implied_affinities(puzzle: &mut Puzzle, ranges: &CountRanges) -> usize {
+    if !ranges.half {
+        return 0;
+    }
+    let have: std::collections::HashSet<(CellId, bool)> = puzzle
+        .cell_clues
+        .iter()
+        .filter_map(|c| match c {
+            CellClue::AreaAffinity { cell, etched, .. } => Some((*cell, *etched)),
+            _ => None,
+        })
+        .collect();
+    let mut implied = Vec::new();
+    for c in &puzzle.cell_clues {
+        if let CellClue::Area { cell, value } = *c {
+            // An odd area has no solution: these two then disagree.
+            for (etched, value) in [(true, value / 2), (false, value - value / 2)] {
+                if !have.contains(&(cell, etched)) {
+                    implied.push(CellClue::AreaAffinity {
+                        cell,
+                        etched,
+                        value,
+                    });
+                }
+            }
+        }
+    }
     let added = implied.len();
     puzzle.cell_clues.extend(implied);
     added
