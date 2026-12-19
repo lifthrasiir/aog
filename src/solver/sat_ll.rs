@@ -249,11 +249,40 @@ impl Solver {
         }
     }
 
+    /// Unary counts `x` > `y`.
+    fn sat_ll_more(sat: &mut Sat, x: &[i32], y: &[i32]) {
+        match x.first() {
+            Some(&v) => sat.solver.add_clause([v]),
+            None => sat.solver.add_clause([]),
+        }
+        for (j, &yj) in y.iter().enumerate() {
+            match x.get(j + 1) {
+                Some(&xv) => sat.solver.add_clause([-yj, xv]),
+                None => sat.solver.add_clause([-yj]),
+            }
+        }
+    }
+
+    /// Unary counts `x` = `y`.
+    fn sat_ll_equal(sat: &mut Sat, x: &[i32], y: &[i32]) {
+        for j in 0..x.len().max(y.len()) {
+            match (x.get(j), y.get(j)) {
+                (Some(&a), Some(&b)) => {
+                    sat.solver.add_clause([-a, b]);
+                    sat.solver.add_clause([a, -b]);
+                }
+                (Some(&a), None) | (None, Some(&a)) => sat.solver.add_clause([-a]),
+                (None, None) => {}
+            }
+        }
+    }
+
     pub(super) fn sat_ll_clauses(&self, sat: &mut Sat) {
         for clue in &self.puzzle.cell_clues {
             let (cell, kind, dir): (CellId, Option<BalanceKind>, Option<Direction>) = match clue {
                 CellClue::Balance { cell, kind } => (*cell, Some(*kind), None),
                 CellClue::AreaAffinity { cell, .. }
+                | CellClue::Calipers { cell, .. }
                 | CellClue::PolyAffinity { cell, .. }
                 | CellClue::Balloon { cell, .. } => (*cell, None, None),
                 _ => continue,
@@ -314,34 +343,42 @@ impl Solver {
                 }
                 let e = Self::sat_ll_count(sat, &etched);
                 let u = Self::sat_ll_count(sat, &plain);
-                // more(x, y): x > y.
-                let more = |sat: &mut Sat, x: &[i32], y: &[i32]| {
-                    match x.first() {
-                        Some(&v) => sat.solver.add_clause([v]),
-                        None => sat.solver.add_clause([]),
-                    }
-                    for (j, &yj) in y.iter().enumerate() {
-                        match x.get(j + 1) {
-                            Some(&xv) => sat.solver.add_clause([-yj, xv]),
-                            None => sat.solver.add_clause([-yj]),
-                        }
-                    }
-                };
                 match kind {
-                    BalanceKind::MoreEtched => more(sat, &e, &u),
-                    BalanceKind::FewerEtched => more(sat, &u, &e),
-                    BalanceKind::Half => {
-                        for j in 0..e.len().max(u.len()) {
-                            match (e.get(j), u.get(j)) {
-                                (Some(&x), Some(&y)) => {
-                                    sat.solver.add_clause([-x, y]);
-                                    sat.solver.add_clause([x, -y]);
-                                }
-                                (Some(&x), None) | (None, Some(&x)) => sat.solver.add_clause([-x]),
-                                (None, None) => {}
-                            }
+                    BalanceKind::MoreEtched => Self::sat_ll_more(sat, &e, &u),
+                    BalanceKind::FewerEtched => Self::sat_ll_more(sat, &u, &e),
+                    BalanceKind::Half => Self::sat_ll_equal(sat, &e, &u),
+                }
+            }
+            if let CellClue::Calipers { kind, .. } = clue {
+                // A piece spans consecutive rows and columns, so counting
+                // the occupied ones gives its height and width.
+                let mut span = |pos: &dyn Fn(CellId) -> usize, len: usize| {
+                    let mut occupied = Vec::new();
+                    for i in 0..len {
+                        let lits: Vec<i32> = (0..m.var.len())
+                            .filter(|&c| m.var[c] != 0 && pos(c) == i)
+                            .map(|c| m.var[c])
+                            .collect();
+                        if lits.is_empty() {
+                            continue;
                         }
+                        let y = sat.new_var();
+                        for &l in &lits {
+                            sat.solver.add_clause([-l, y]);
+                        }
+                        let mut any = lits;
+                        any.push(-y);
+                        sat.solver.add_clause(any);
+                        occupied.push(y);
                     }
+                    Self::sat_ll_count(sat, &occupied)
+                };
+                let h = span(&|c| self.grid.cell_pos(c).0, self.grid.rows);
+                let w = span(&|c| self.grid.cell_pos(c).1, self.grid.cols);
+                match kind {
+                    CalipersKind::Tall => Self::sat_ll_more(sat, &h, &w),
+                    CalipersKind::Wide => Self::sat_ll_more(sat, &w, &h),
+                    CalipersKind::Square => Self::sat_ll_equal(sat, &h, &w),
                 }
             }
             sat.ll_members.push(m);

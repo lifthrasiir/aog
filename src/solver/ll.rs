@@ -602,6 +602,34 @@ mod tests {
     }
 
     #[test]
+    fn sat_calipers_keep_every_solution() {
+        for (rule, a, b) in [
+            ("minimum 2", "<!>", "<->"),
+            ("minimum 2", "<#>", "<!>"),
+            ("minimum 2", "<#>", "<#>"),
+            ("minimum 2", "<->", "<#>"),
+            ("precision 3", "<!>", "<->"),
+            ("precision 3", "<!>", "<!>"),
+            ("maximum 4", "<#>", "<->"),
+            ("maximum 2", "<!>", "<->"),
+        ] {
+            let input = format!(
+                "{rule}\n\
+                 +---+---+---+\n\
+                 |{a}. _ . _ |\n\
+                 + . + . + . +\n\
+                 | _ . _ . _ |\n\
+                 + . + . + . +\n\
+                 | _ . _ .{b}|\n\
+                 +---+---+---+\n"
+            );
+            let mut s = make_solver(&input);
+            s.only_sat = true;
+            assert_eq!(s.solve(), brute_count(&input), "{rule} {a} {b}");
+        }
+    }
+
+    #[test]
     fn meticulous_compares_etching() {
         // Two dominoes, one half etched.
         let g = "+---+---+---+---+\n|%_%. _ | _ . _ |\n+---+---+---+---+\n";
