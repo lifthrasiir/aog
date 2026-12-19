@@ -492,6 +492,78 @@ impl Solver {
         }
     }
 
+    /// Submatch, for sections of one and two cells: the sections of a
+    /// piece are all congruent, so two cells of different kinds joined by
+    /// an Uncut edge are both in sections of one cell or neither is, and
+    /// likewise of two. A cell is a section of its own when the edges to
+    /// its neighbours of its kind are all Cut; it is in one of two cells
+    /// when one of them is Uncut, and the others of both cells are Cut.
+    pub(super) fn sat_ll_submatch_sizes(&self, sat: &mut Sat) {
+        if !self.puzzle.rules.submatch || !self.bridges.is_empty() {
+            return;
+        }
+        let g = &self.grid;
+        let n = g.num_cells();
+        let has_var: Vec<bool> = sat.var.iter().map(|&v| v != 0).collect();
+        // Neighbours of the same kind, with the edge to them.
+        let same = |c: CellId| -> Vec<(CellId, EdgeId)> {
+            g.cell_edges(c)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    let (a, b) = g.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    (has_var[e] && self.puzzle.is_etched(o) == self.puzzle.is_etched(c))
+                        .then_some((o, e))
+                })
+                .collect()
+        };
+        let (mut alone, mut pair) = (vec![0i32; n], vec![0i32; n]);
+        for c in (0..n).filter(|&c| g.cell_exists[c]) {
+            let mine = same(c);
+            let v = sat.new_var();
+            alone[c] = v;
+            let mut all_cut = vec![v];
+            for &(_, e) in &mine {
+                sat.solver.add_clause([-v, sat.lit(e, true)]);
+                all_cut.push(sat.lit(e, false));
+            }
+            sat.solver.add_clause(all_cut);
+
+            let v = sat.new_var();
+            pair[c] = v;
+            let mut any = vec![-v];
+            for &(o, e) in &mine {
+                let mut others: Vec<EdgeId> =
+                    mine.iter().filter(|x| x.1 != e).map(|x| x.1).collect();
+                others.extend(same(o).iter().filter(|x| x.0 != c).map(|x| x.1));
+                // q: the section is c and o.
+                let q = sat.new_var();
+                any.push(q);
+                sat.solver.add_clause([-q, v]);
+                sat.solver.add_clause([-q, sat.lit(e, false)]);
+                let mut back = vec![q, sat.lit(e, true)];
+                for &f in &others {
+                    sat.solver.add_clause([-q, sat.lit(f, true)]);
+                    back.push(sat.lit(f, false));
+                }
+                sat.solver.add_clause(back);
+            }
+            sat.solver.add_clause(any);
+        }
+        for &e in &sat.real.clone() {
+            let (a, b) = g.edge_cells(e);
+            if self.puzzle.is_etched(a) == self.puzzle.is_etched(b) {
+                continue;
+            }
+            let cut = sat.lit(e, true);
+            for class in [&alone, &pair] {
+                sat.solver.add_clause([cut, -class[a], class[b]]);
+                sat.solver.add_clause([cut, class[a], -class[b]]);
+            }
+        }
+    }
+
     /// The etched (pristine) boxy rules, window by window: a section that
     /// holds a cell and both its neighbours of a 2x2 window holds the whole
     /// window, as it is a rectangle; so when a cell is Uncut to both, the

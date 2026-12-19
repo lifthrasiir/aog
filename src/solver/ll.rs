@@ -619,6 +619,36 @@ mod tests {
     }
 
     #[test]
+    fn sat_submatch_keeps_every_solution() {
+        // Sections of one and two cells, alone and in pairs.
+        let grids: [&[&[&str]]; 3] = [
+            &[
+                &["*_", "_", "*_", "*_"],
+                &["_", "*_", "_", "_"],
+                &["*_", "*_", "_", "*_"],
+            ],
+            &[
+                &["*_", "*_", "_", "_"],
+                &["_", "*_", "*_", "_"],
+                &["_", "_", "*_", "*_"],
+            ],
+            &[
+                &["_", "*_", "_", "*_"],
+                &["*_", "_", "*_", "_"],
+                &["*_", "*_", "_", "_"],
+            ],
+        ];
+        for lines in grids {
+            for rules in ["submatch", "submatch\nmaximum 4", "submatch\nminimum 4"] {
+                let input = ll_grid(rules, lines);
+                let mut s = make_solver(&input);
+                s.only_sat = true;
+                assert_eq!(s.solve(), brute_count(&input).min(2), "{input}");
+            }
+        }
+    }
+
+    #[test]
     fn sat_calipers_keep_every_solution() {
         for (rule, a, b) in [
             ("minimum 2", "<!>", "<->"),
