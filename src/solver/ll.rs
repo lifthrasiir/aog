@@ -525,6 +525,82 @@ mod tests {
         ));
     }
 
+    /// Solutions of `input` by brute force over the Unknown edges (at most
+    /// 2, as `solve` counts them).
+    fn brute_count(input: &str) -> usize {
+        let base = make_solver(input);
+        let unk: Vec<usize> = (0..base.grid.num_edges())
+            .filter(|&e| base.edges[e] == EdgeState::Unknown)
+            .collect();
+        let mut n = 0;
+        for mask in 0u32..1 << unk.len() {
+            let mut s = base.clone();
+            for (i, &e) in unk.iter().enumerate() {
+                s.edges[e] = if mask >> i & 1 == 1 {
+                    EdgeState::Cut
+                } else {
+                    EdgeState::Uncut
+                };
+            }
+            let pieces = s.compute_pieces();
+            let mut of = vec![usize::MAX; s.grid.num_cells()];
+            for (i, p) in pieces.iter().enumerate() {
+                for &c in &p.cells {
+                    of[c] = i;
+                }
+            }
+            // A Cut edge inside a piece is no partition.
+            let split = unk.iter().all(|&e| {
+                let (a, b) = s.grid.edge_cells(e);
+                (s.edges[e] == EdgeState::Cut) == (of[a] != of[b])
+            });
+            if split && s.validate(&pieces) {
+                n += 1;
+            }
+        }
+        n.min(2)
+    }
+
+    #[test]
+    fn sat_etched_rules_keep_every_solution() {
+        let g = "+---+---+---+\n\
+                 |%_%. _ .%_%|\n\
+                 + . + . + . +\n\
+                 |%_%.%_%. _ |\n\
+                 + . + . + . +\n\
+                 | _ .%_%.%_%|\n\
+                 +---+---+---+\n";
+        for rules in [
+            "etched maximum 2\nprecision 3",
+            "etched minimum 2\nprecision 3",
+            "pristine maximum 1\nminimum 3",
+            "pristine minimum 2\nboxy",
+            "etched boxy\npristine boxy\nprecision 3",
+            "etched non-boxy\nmaximum 5",
+            "pristine non-boxy\netched maximum 3",
+            "etched precision 2\npristine precision 1",
+        ] {
+            let input = format!("{rules}\n{g}");
+            let mut s = make_solver(&input);
+            s.only_sat = true;
+            assert_eq!(s.solve(), brute_count(&input), "{rules}");
+        }
+        // Etched top row: a broken section may have to grow.
+        let top = "+---+---+---+\n\
+                   |%_%.%_%.%_%|\n\
+                   + . + . + . +\n\
+                   | _ . _ . _ |\n\
+                   + . + . + . +\n\
+                   | _ . _ . _ |\n\
+                   +---+---+---+\n";
+        for rules in ["pristine non-boxy", "pristine boxy\nloopy"] {
+            let input = format!("{rules}\n{top}");
+            let mut s = make_solver(&input);
+            s.only_sat = true;
+            assert_eq!(s.solve(), brute_count(&input), "{rules}");
+        }
+    }
+
     #[test]
     fn meticulous_compares_etching() {
         // Two dominoes, one half etched.

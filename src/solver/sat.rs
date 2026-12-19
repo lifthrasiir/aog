@@ -1119,6 +1119,9 @@ impl Solver {
                 }
                 sat.solver.add_clause(clause);
                 added += 1;
+            } else if let Some(clause) = self.sat_etch_clause(sat, cut, cells, &parts.of) {
+                sat.solver.add_clause(clause);
+                added += 1;
             } else if self.sat_anchor_missed(cells) {
                 // Anchors only gain contacts as a piece grows.
                 sat.solver
@@ -1387,6 +1390,112 @@ impl Solver {
 
     /// Rules a piece decides alone: shape bank, boxy, non-boxy, polyomino
     /// and compass clues.
+    /// A clause against the piece `cells` breaking an etched/pristine rule,
+    /// if it does:
+    /// - too many cells of a kind: a connected part holding one too many
+    ///   breaks (some edge of its spanning tree is Cut);
+    /// - too few: the piece grows (a union of pieces has no more of them);
+    /// - a section breaking boxy or non-boxy: it splits (a spanning-tree
+    ///   edge is Cut) or grows (an edge to a cell of its kind is Uncut).
+    fn sat_etch_clause(
+        &self,
+        sat: &Sat,
+        cut: &[bool],
+        cells: &[CellId],
+        of: &[usize],
+    ) -> Option<Vec<i32>> {
+        let rules = &self.puzzle.rules;
+        let kinds = [(true, &rules.etched_rules), (false, &rules.pristine_rules)];
+        // Spanning tree from `start` over Uncut edges and bridges among the
+        // cells `inside` admits, until `enough` says stop.
+        let tree = |start: CellId,
+                    inside: &dyn Fn(CellId) -> bool,
+                    enough: &mut dyn FnMut(CellId) -> bool|
+         -> Vec<i32> {
+            let mut seen = std::collections::HashSet::from([start]);
+            let mut queue = std::collections::VecDeque::from([start]);
+            let mut lits = Vec::new();
+            if enough(start) {
+                return lits;
+            }
+            while let Some(c) = queue.pop_front() {
+                let mut next: Vec<(CellId, Option<EdgeId>)> =
+                    self.bridge_adj[c].iter().map(|&o| (o, None)).collect();
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    if sat.var[e] != 0 && !cut[e] {
+                        let (a, b) = self.grid.edge_cells(e);
+                        next.push((if a == c { b } else { a }, Some(e)));
+                    }
+                }
+                for (o, e) in next {
+                    if inside(o) && seen.insert(o) {
+                        if let Some(e) = e {
+                            lits.push(sat.lit(e, true));
+                        }
+                        if enough(o) {
+                            return lits;
+                        }
+                        queue.push_back(o);
+                    }
+                }
+            }
+            lits
+        };
+        let p = of[cells[0]];
+        for &(etched, er) in &kinds {
+            if !er.any() {
+                continue;
+            }
+            let of_kind = |c: CellId| self.puzzle.is_etched(c) == etched;
+            let n = cells.iter().filter(|&&c| of_kind(c)).count();
+            if let Some(max) = er.maximum.filter(|&m| n > m) {
+                let start = *cells.iter().find(|&&c| of_kind(c)).unwrap();
+                let mut got = 0;
+                let mut enough = |c: CellId| {
+                    got += of_kind(c) as usize;
+                    got > max
+                };
+                return Some(tree(start, &|c| of[c] == p, &mut enough));
+            }
+            if er.minimum.is_some_and(|m| n < m) {
+                return Some(self.sat_boundary_uncut(sat, cells, of));
+            }
+        }
+        if !kinds.iter().any(|(_, er)| er.boxy || er.non_boxy) {
+            return None;
+        }
+        for section in self.sections(cells) {
+            let etched = self.puzzle.is_etched(section[0]);
+            let er = if etched {
+                &rules.etched_rules
+            } else {
+                &rules.pristine_rules
+            };
+            let (h, w) = self.bbox_dims(&section);
+            let rect = h * w == section.len();
+            if !((er.boxy && !rect) || (er.non_boxy && rect)) {
+                continue;
+            }
+            let mut clause = tree(section[0], &|c| section.contains(&c), &mut |_| false);
+            for &c in &section {
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    let (a, b) = self.grid.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    if sat.var[e] != 0
+                        && !section.contains(&o)
+                        && self.puzzle.is_etched(o) == etched
+                    {
+                        clause.push(sat.lit(e, false));
+                    }
+                }
+            }
+            clause.sort_unstable();
+            clause.dedup();
+            return Some(clause);
+        }
+        None
+    }
+
     fn sat_piece_shape_ok(&self, cells: &[CellId]) -> bool {
         let pos: Vec<(i32, i32)> = cells
             .iter()
