@@ -47,6 +47,8 @@ pub(crate) struct PropagationState {
     /// the sides of the glass each cell touches.
     pub(crate) ll_region: Vec<usize>,
     pub(crate) ll_region_load: Vec<ll::RegionLoad>,
+    /// Cells of `ll_region`, region by region.
+    pub(crate) ll_region_cells: Vec<CellId>,
     pub(crate) ll_glass: Vec<u8>,
     /// Secondary reusable traversal buffer (ID mapping etc.).
     pub(crate) comp_buf2: Vec<usize>,
@@ -86,6 +88,7 @@ impl PropagationState {
             comp_buf: vec![usize::MAX; nc],
             ll_region: Vec::new(),
             ll_region_load: Vec::new(),
+            ll_region_cells: Vec::new(),
             ll_glass: Vec::new(),
             comp_buf2: Vec::new(),
             growing_list: Vec::new(),

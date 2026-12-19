@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn ll_searches_keep_every_solution() {
-        let cases: [(&str, &[&[&str]]); 32] = [
+        let cases: [(&str, &[&[&str]]); 35] = [
             (
                 "maximum 2",
                 &[&["<!>", "_", "_"], &["_", "_", "_"], &["<->", "_", "<!>"]],
@@ -1063,6 +1063,31 @@ mod tests {
             (
                 "etched minimum 1\npristine maximum 1",
                 &[&["*_", "_", "*_"], &["_", "*_", "_"], &["*_", "_", "*_"]],
+            ),
+            // As many edges between the kinds as the sections need.
+            (
+                "sectioned 4",
+                &[
+                    &["_", "_", "*_", "_"],
+                    &["_", "_", "_", "_"],
+                    &["_", "*_", "_", "_"],
+                ],
+            ),
+            (
+                "sectioned 6",
+                &[
+                    &["*_", "_", "*_", "_"],
+                    &["_", "_", "_", "_"],
+                    &["_", "*_", "_", "*_"],
+                ],
+            ),
+            (
+                "sectioned 5",
+                &[
+                    &["_", "_", "*_", "_"],
+                    &["_", "_", "_", "_"],
+                    &["*_", "*_", "_", "*_"],
+                ],
             ),
         ];
         // Every solution survives the searches from states that pin part of

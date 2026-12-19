@@ -11,9 +11,22 @@
 //! cells of a component is a part of one section; it is closed when every
 //! same-kind neighbour outside the component lies across a Cut edge, and
 //! then it is a whole section of the piece, distinct from every other.
+//!
+//! Under sectioned N, a region's pieces also need N sections each in
+//! total: a cell bordering the other kind for every section, and N - 1
+//! edges between the kinds inside every piece, as its sections form a
+//! connected graph over them.
 
 use crate::solver::Solver;
 use crate::types::*;
+
+fn uf_root(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
 
 /// What a region (cells joined by edges that are not Cut, and by
 /// crossbridges) holds.
@@ -28,6 +41,12 @@ pub(crate) struct RegionLoad {
     /// Cells with a neighbour of the other kind across an edge that is not
     /// Cut: every section of a piece of both kinds holds one.
     mixed: usize,
+    /// Edges between an etched and a pristine cell that are not Cut. The
+    /// sections of a piece form a connected graph over such edges inside
+    /// it, so a piece of n sections holds at least n - 1 of them.
+    ep: usize,
+    /// Its cells, a range of `ll_region_cells`.
+    cells: (usize, usize),
 }
 
 /// What a component holds and what its piece allows, for merges.
@@ -122,6 +141,8 @@ impl Solver {
         let n = self.grid.num_cells();
         let mut region = std::mem::take(&mut self.prop.ll_region);
         let mut region_load = std::mem::take(&mut self.prop.ll_region_load);
+        let mut region_cells = std::mem::take(&mut self.prop.ll_region_cells);
+        region_cells.clear();
         let mut stack = std::mem::take(&mut self.stack_buf);
         region.clear();
         region.resize(n, usize::MAX);
@@ -138,11 +159,14 @@ impl Solver {
                 cols: (usize::MAX, 0),
                 touches: 0,
                 mixed: 0,
+                ep: 0,
+                cells: (region_cells.len(), 0),
             };
             region[s] = id;
             stack.clear();
             stack.push(s);
             while let Some(c) = stack.pop() {
+                region_cells.push(c);
                 if self.puzzle.is_etched(c) {
                     acc.etched += 1;
                 } else {
@@ -168,7 +192,10 @@ impl Solver {
                     if !self.grid.cell_exists[o] {
                         continue;
                     }
-                    mixed |= self.puzzle.is_etched(o) != self.puzzle.is_etched(c);
+                    if self.puzzle.is_etched(o) != self.puzzle.is_etched(c) {
+                        mixed = true;
+                        acc.ep += usize::from(o > c);
+                    }
                     if region[o] == usize::MAX {
                         region[o] = id;
                         stack.push(o);
@@ -176,10 +203,12 @@ impl Solver {
                 }
                 acc.mixed += usize::from(mixed);
             }
+            acc.cells.1 = region_cells.len();
             region_load.push(acc);
         }
         self.stack_buf = stack;
-        let res = self.propagate_ll_comps(num_comp, &region, &region_load);
+        let res = self.propagate_ll_comps(num_comp, &region, &region_load, &region_cells);
+        self.prop.ll_region_cells = region_cells;
         self.prop.ll_region = region;
         self.prop.ll_region_load = region_load;
         res
@@ -190,10 +219,12 @@ impl Solver {
         num_comp: usize,
         region: &[usize],
         region_load: &[RegionLoad],
+        region_cells: &[CellId],
     ) -> Result<bool, ()> {
         let counts = self.ll_counts;
         let mut cut = Vec::new();
         let mut uncut = Vec::new();
+        let mut local = Vec::new();
         // A region holds whole pieces: some number k of them must fit its
         // etched, pristine and cell counts at once, that is k * lo <= v <=
         // k * hi for each.
@@ -232,6 +263,22 @@ impl Solver {
                 }
                 if self.bridges.is_empty() && klo * n == rl.mixed {
                     self.ll_tight_sections(id, region, &mut cut, &mut uncut)?;
+                }
+                if self.bridges.is_empty() {
+                    let cells = &region_cells[rl.cells.0..rl.cells.1];
+                    let mut k = klo;
+                    if k == 1
+                        && 2 * (n - 1) >= rl.ep
+                        && !self.ll_region_one_piece(cells, n, &mut local)
+                    {
+                        k = 2;
+                    }
+                    if k * (n - 1) > rl.ep {
+                        return Err(());
+                    }
+                    if k * (n - 1) == rl.ep {
+                        self.ll_section_forest(cells, n, &mut local, &mut cut, &mut uncut)?;
+                    }
                 }
             }
         }
@@ -481,6 +528,135 @@ impl Solver {
                         return Err(());
                     }
                     cut.push(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The edges inside region `cells`, each once with the indices of its
+    /// cells in `cells`. `local` maps cells to those indices, for any number
+    /// of disjoint regions.
+    fn ll_region_edges(
+        &self,
+        cells: &[CellId],
+        local: &mut Vec<usize>,
+    ) -> Vec<(EdgeId, usize, usize)> {
+        local.resize(self.grid.num_cells(), usize::MAX);
+        for (i, &c) in cells.iter().enumerate() {
+            local[c] = i;
+        }
+        let mut out = Vec::new();
+        for (i, &c) in cells.iter().enumerate() {
+            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                let (a, b) = self.grid.edge_cells(e);
+                let o = if a == c { b } else { a };
+                if o > c || !self.grid.cell_exists[o] {
+                    continue;
+                }
+                let j = local[o];
+                if cells.get(j) == Some(&o) {
+                    out.push((e, i, j));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether region `cells` might be a single piece of `n` sections: no
+    /// Cut edge inside it, and `n` same-kind groups.
+    fn ll_region_one_piece(&self, cells: &[CellId], n: usize, local: &mut Vec<usize>) -> bool {
+        let mut groups = cells.len();
+        let mut parent: Vec<usize> = (0..cells.len()).collect();
+        for (e, i, j) in self.ll_region_edges(cells, local) {
+            if self.edges[e] == EdgeState::Cut {
+                return false;
+            }
+            if self.puzzle.is_etched(cells[i]) == self.puzzle.is_etched(cells[j]) {
+                let (ri, rj) = (uf_root(&mut parent, i), uf_root(&mut parent, j));
+                if ri != rj {
+                    parent[ri] = rj;
+                    groups -= 1;
+                }
+            }
+        }
+        groups == n
+    }
+
+    /// Region `cells` holds exactly as many edges between the kinds as its
+    /// pieces need (see `RegionLoad::ep`), so each of them lies inside a
+    /// piece, and the sections of every piece form a tree over them. Same-
+    /// kind groups over Uncut edges are parts of sections; joined by those
+    /// edges they form a forest whose trees only merge, across a same-kind
+    /// edge, into one of as many sections as both less one. This keeps
+    /// every such edge, cuts same-kind edges within a tree or merging past
+    /// `n` sections, and fails on a cycle or on a tree that can no longer
+    /// reach `n` sections.
+    fn ll_section_forest(
+        &self,
+        cells: &[CellId],
+        n: usize,
+        local: &mut Vec<usize>,
+        cut: &mut Vec<EdgeId>,
+        uncut: &mut Vec<EdgeId>,
+    ) -> Result<(), ()> {
+        let nc = cells.len();
+        let etched = |i: usize| self.puzzle.is_etched(cells[i]);
+        let edges = self.ll_region_edges(cells, local);
+        let mut sec: Vec<usize> = (0..nc).collect();
+        for &(e, i, j) in &edges {
+            if self.edges[e] == EdgeState::Uncut && etched(i) == etched(j) {
+                let (ri, rj) = (uf_root(&mut sec, i), uf_root(&mut sec, j));
+                sec[ri] = rj;
+            }
+        }
+        let mut tree: Vec<usize> = (0..nc).collect();
+        for &(e, i, j) in &edges {
+            if self.edges[e] == EdgeState::Cut || etched(i) == etched(j) {
+                continue;
+            }
+            let (si, sj) = (uf_root(&mut sec, i), uf_root(&mut sec, j));
+            let (ti, tj) = (uf_root(&mut tree, si), uf_root(&mut tree, sj));
+            if ti == tj {
+                return Err(());
+            }
+            tree[ti] = tj;
+            if self.edges[e] == EdgeState::Unknown {
+                uncut.push(e);
+            }
+        }
+        let mut size = vec![0usize; nc];
+        for i in 0..nc {
+            if uf_root(&mut sec, i) == i {
+                let t = uf_root(&mut tree, i);
+                size[t] += 1;
+                if size[t] > n {
+                    return Err(());
+                }
+            }
+        }
+        let mut open = vec![false; nc];
+        for &(e, i, j) in &edges {
+            if self.edges[e] != EdgeState::Unknown || etched(i) != etched(j) {
+                continue;
+            }
+            let (si, sj) = (uf_root(&mut sec, i), uf_root(&mut sec, j));
+            if si == sj {
+                continue;
+            }
+            let (ti, tj) = (uf_root(&mut tree, si), uf_root(&mut tree, sj));
+            if ti == tj || size[ti] + size[tj] - 1 > n {
+                cut.push(e);
+            } else {
+                open[ti] = true;
+                open[tj] = true;
+            }
+        }
+        for i in 0..nc {
+            if uf_root(&mut sec, i) == i {
+                let t = uf_root(&mut tree, i);
+                if size[t] != n && !open[t] {
+                    return Err(());
                 }
             }
         }
