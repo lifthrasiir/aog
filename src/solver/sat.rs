@@ -1122,6 +1122,9 @@ impl Solver {
             } else if let Some(clause) = self.sat_etch_clause(sat, cut, cells, &parts.of) {
                 sat.solver.add_clause(clause);
                 added += 1;
+            } else if let Some(clause) = self.sat_section_clause(sat, cut, cells, &parts.of) {
+                sat.solver.add_clause(clause);
+                added += 1;
             } else if self.sat_anchor_missed(cells) {
                 // Anchors only gain contacts as a piece grows.
                 sat.solver
@@ -1494,6 +1497,107 @@ impl Solver {
             return Some(clause);
         }
         None
+    }
+
+    /// A clause against the piece `cells` breaking sectioned (too many
+    /// sections) or submatch: some of its sections that already break the
+    /// rule stay as they are only while the edges joining them stay Uncut
+    /// and no edge from them to a cell of their kind turns Uncut.
+    fn sat_section_clause(
+        &self,
+        sat: &Sat,
+        cut: &[bool],
+        cells: &[CellId],
+        of: &[usize],
+    ) -> Option<Vec<i32>> {
+        let rules = &self.puzzle.rules;
+        if !rules.submatch && rules.sectioned.is_none() {
+            return None;
+        }
+        let sections = self.sections(cells);
+        let p = of[cells[0]];
+        // Breadth-first over the piece from section 0: parent links
+        // (cell, edge) and the order sections are reached in.
+        let n = self.grid.num_cells();
+        let mut section_of = vec![usize::MAX; n];
+        for (i, s) in sections.iter().enumerate() {
+            for &c in s {
+                section_of[c] = i;
+            }
+        }
+        let mut parent: Vec<Option<(CellId, Option<EdgeId>)>> = vec![None; n];
+        let mut seen = vec![false; n];
+        let mut queue = std::collections::VecDeque::new();
+        for &c in &sections[0] {
+            seen[c] = true;
+            queue.push_back(c);
+        }
+        let mut order = vec![0];
+        while let Some(c) = queue.pop_front() {
+            let mut next: Vec<(CellId, Option<EdgeId>)> =
+                self.bridge_adj[c].iter().map(|&o| (o, None)).collect();
+            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                if sat.var[e] != 0 && !cut[e] {
+                    let (a, b) = self.grid.edge_cells(e);
+                    next.push((if a == c { b } else { a }, Some(e)));
+                }
+            }
+            for (o, e) in next {
+                if of[o] == p && !seen[o] {
+                    seen[o] = true;
+                    parent[o] = Some((c, e));
+                    if !order.contains(&section_of[o]) {
+                        order.push(section_of[o]);
+                    }
+                    queue.push_back(o);
+                }
+            }
+        }
+        let chosen: Vec<usize> = match rules.sectioned {
+            Some(k) if sections.len() > k => order[..=k].to_vec(),
+            _ if rules.submatch => {
+                let first = self.submatch_key(&sections[0]);
+                let j = *order[1..]
+                    .iter()
+                    .find(|&&j| self.submatch_key(&sections[j]) != first)?;
+                vec![0, j]
+            }
+            _ => return None,
+        };
+        let mut clause = Vec::new();
+        for &i in &chosen {
+            let s = &sections[i];
+            let etched = self.puzzle.is_etched(s[0]);
+            // Path back to section 0.
+            let mut c = s[0];
+            while let Some((q, e)) = parent[c] {
+                if let Some(e) = e {
+                    clause.push(sat.lit(e, true));
+                }
+                c = q;
+            }
+            for &c in s {
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    if sat.var[e] == 0 {
+                        continue;
+                    }
+                    let (a, b) = self.grid.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    if section_of[o] == i && of[o] == p {
+                        if cut[e] {
+                            continue;
+                        }
+                        // Inside the section: keeps it whole.
+                        clause.push(sat.lit(e, true));
+                    } else if self.puzzle.is_etched(o) == etched {
+                        clause.push(sat.lit(e, false));
+                    }
+                }
+            }
+        }
+        clause.sort_unstable();
+        clause.dedup();
+        Some(clause)
     }
 
     fn sat_piece_shape_ok(&self, cells: &[CellId]) -> bool {

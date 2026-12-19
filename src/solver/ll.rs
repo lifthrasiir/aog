@@ -115,21 +115,23 @@ impl Solver {
                 return false;
             }
             if rules.submatch && sections.len() > 1 {
-                let canon = |s: &[CellId]| {
-                    let sh = self.raw_shape_of(s);
-                    if SUBMATCH_REFLECT {
-                        polyomino::canonical(&sh)
-                    } else {
-                        canonical_rot(&sh)
-                    }
-                };
-                let first = canon(&sections[0]);
-                if sections[1..].iter().any(|s| canon(s) != first) {
+                let first = self.submatch_key(&sections[0]);
+                if sections[1..].iter().any(|s| self.submatch_key(s) != first) {
                     return false;
                 }
             }
         }
         true
+    }
+
+    /// The shape of a section as submatch compares it.
+    pub(crate) fn submatch_key(&self, section: &[CellId]) -> Shape {
+        let sh = self.raw_shape_of(section);
+        if SUBMATCH_REFLECT {
+            polyomino::canonical(&sh)
+        } else {
+            canonical_rot(&sh)
+        }
     }
 
     /// Balance, anchor, calipers, affinity and balloon clues against the
@@ -626,6 +628,42 @@ mod tests {
             let mut s = make_solver(&input);
             s.only_sat = true;
             assert_eq!(s.solve(), brute_count(&input), "{rule} {a} {b}");
+        }
+    }
+
+    #[test]
+    fn sat_sections_keep_every_solution() {
+        // Etched cells by row-major index on a 3x3 grid.
+        for (rules, etched) in [
+            ("submatch\nminimum 3", [0, 1].as_slice()),
+            ("sectioned 2", &[1, 3]),
+            ("sectioned 2\nmismatch", &[1, 3]),
+            ("sectioned 1", &[0, 2]),
+            ("sectioned 1\nmaximum 4", &[0, 2]),
+        ] {
+            let c = |i: usize| if etched.contains(&i) { "%_%" } else { " _ " };
+            let input = format!(
+                "{rules}\n\
+                 +---+---+---+\n\
+                 |{}.{}.{}|\n\
+                 + . + . + . +\n\
+                 |{}.{}.{}|\n\
+                 + . + . + . +\n\
+                 |{}.{}.{}|\n\
+                 +---+---+---+\n",
+                c(0),
+                c(1),
+                c(2),
+                c(3),
+                c(4),
+                c(5),
+                c(6),
+                c(7),
+                c(8)
+            );
+            let mut s = make_solver(&input);
+            s.only_sat = true;
+            assert_eq!(s.solve(), brute_count(&input), "{rules} {etched:?}");
         }
     }
 
