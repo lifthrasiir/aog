@@ -10,6 +10,7 @@
 
 use super::sat::Sat;
 use super::Solver;
+use crate::polyomino;
 use crate::types::*;
 
 pub(super) struct Membership {
@@ -249,6 +250,49 @@ impl Solver {
         }
     }
 
+    /// The members of one kind form `shape`, given that they are as many
+    /// as its cells: they hold one of its placements on cells of that kind
+    /// (as etching is fixed, these are few).
+    fn sat_ll_placements(&self, sat: &mut Sat, m: &Membership, etched: bool, shape: &Shape) {
+        let (rows, cols) = (self.grid.rows as i32, self.grid.cols as i32);
+        let mut placements: Vec<Vec<i32>> = Vec::new();
+        for o in polyomino::orientations(&shape.cells) {
+            for dr in -rows..rows {
+                for dc in -cols..cols {
+                    let lits: Option<Vec<i32>> = o
+                        .iter()
+                        .map(|&(r, c)| {
+                            let (r, c) = (r + dr, c + dc);
+                            if r < 0 || c < 0 || r >= rows || c >= cols {
+                                return None;
+                            }
+                            let id = self.grid.cell_id(r as usize, c as usize);
+                            (self.grid.cell_exists[id]
+                                && self.puzzle.is_etched(id) == etched
+                                && m.var[id] != 0)
+                                .then_some(m.var[id])
+                        })
+                        .collect();
+                    if let Some(mut lits) = lits {
+                        lits.sort_unstable();
+                        if !placements.contains(&lits) {
+                            placements.push(lits);
+                        }
+                    }
+                }
+            }
+        }
+        let mut any = Vec::with_capacity(placements.len());
+        for lits in placements {
+            let s = sat.new_var();
+            for l in lits {
+                sat.solver.add_clause([-s, l]);
+            }
+            any.push(s);
+        }
+        sat.solver.add_clause(any);
+    }
+
     /// Exactly `value` members among the cells `pick` admits.
     fn sat_ll_exactly(sat: &mut Sat, m: &Membership, value: usize, pick: impl Fn(CellId) -> bool) {
         let lits: Vec<i32> = (0..m.var.len())
@@ -318,7 +362,7 @@ impl Solver {
             }
             let m = self.sat_ll_member(sat, cell);
             // Affinity: so many members of one kind (a polyomino affinity
-            // counts its cells; its shape is checked lazily). Balloon: no
+            // counts its cells, then picks a placement of its shape). Balloon: no
             // member touches the glass on its side.
             let exact = match clue {
                 CellClue::AreaAffinity { etched, value, .. } => Some((*etched, *value)),
@@ -327,6 +371,9 @@ impl Solver {
             };
             if let Some((etched, value)) = exact {
                 Self::sat_ll_exactly(sat, &m, value, |c| self.puzzle.is_etched(c) == etched);
+            }
+            if let CellClue::PolyAffinity { etched, shape, .. } = clue {
+                self.sat_ll_placements(sat, &m, *etched, shape);
             }
             match clue {
                 CellClue::Area { value, .. } => Self::sat_ll_exactly(sat, &m, *value, |_| true),

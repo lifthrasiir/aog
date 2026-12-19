@@ -744,6 +744,60 @@ mod tests {
     }
 
     #[test]
+    fn sat_poly_affinities_keep_every_solution() {
+        // Etched cells by row-major index on a 3x3 grid; the clue sits on a1.
+        let mut counts = Vec::new();
+        for (etched, clue, shape) in [
+            ([0, 2, 6, 8].as_slice(), "poly)", "#.#"),
+            (&[0, 2, 6, 8], "poly)", "#..\n...\n..#"),
+            (&[0, 4, 8], "poly)", "#.\n.#"),
+            (&[0, 1, 5], "poly)", "##"),
+            (&[0, 1, 5], "poly)", "##.\n..#"),
+            (&[1, 3], "(poly", "#.#\n..#"),
+            (&[1, 3], "(poly", "##\n#."),
+            (&[4], "(poly", "#.\n.#"),
+            (&[4], "(poly", "#\n#\n#"),
+            // Only a rotation or a reflection of the shape fits.
+            (&[0, 1], "poly)", "#\n#"),
+            (&[0, 2], "poly)", "#\n.\n#"),
+            (&[2, 4, 6], "poly)", "#..\n.#.\n..#"),
+        ] {
+            for rule in ["minimum 2", "maximum 4", "precision 3"] {
+                let c = |i: usize| if etched.contains(&i) { "%_%" } else { " _ " };
+                let input = format!(
+                    "{rule}\n\
+                 +---+---+---+\n\
+                 |{}.{}.{}|\n\
+                 + . + . + . +\n\
+                 |{}.{}.{}|\n\
+                 + . + . + . +\n\
+                 |{}.{}.{}|\n\
+                 +---+---+---+\n\
+                 \n\
+                 cell a1 {clue}\n\
+                 {shape}\n",
+                    c(0),
+                    c(1),
+                    c(2),
+                    c(3),
+                    c(4),
+                    c(5),
+                    c(6),
+                    c(7),
+                    c(8)
+                );
+                let mut s = make_solver(&input);
+                s.only_sat = true;
+                let n = s.solve();
+                assert_eq!(n, brute_count(&input), "{rule} {etched:?} {clue} {shape}");
+                counts.push(n);
+            }
+        }
+        // Not all trivial.
+        assert!(counts.contains(&0) && counts.contains(&2));
+    }
+
+    #[test]
     fn sat_anchors_keep_every_solution() {
         for (rules, a, b) in [
             ("minimum 2", "^", "v"),
