@@ -191,7 +191,12 @@ impl Solver {
                     rose_seen |= bit;
                 }
                 CellClue::Palisade { .. } | CellClue::Replica { .. } => {}
-                CellClue::Balance { .. } | CellClue::Anchor { .. } | CellClue::Calipers { .. } => {}
+                CellClue::Balance { .. }
+                | CellClue::Anchor { .. }
+                | CellClue::Calipers { .. }
+                | CellClue::AreaAffinity { .. }
+                | CellClue::PolyAffinity { .. }
+                | CellClue::Balloon { .. } => {}
             }
         }
         if !self.piece_ll_ok(cells) {

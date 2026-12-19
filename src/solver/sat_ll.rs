@@ -148,8 +148,14 @@ impl Solver {
     /// the others: a tag of the same letter shares its piece or has the piece
     /// shifted by one of the offsets; a tag of another letter has a piece
     /// that differs from every shift. Comparing with one tag per letter is
-    /// enough, as the pieces of a letter are shifts of each other.
+    /// enough, as the pieces of a letter are shifts of each other. Under
+    /// meticulous a shift must also keep the etching, which is fixed per
+    /// cell: a cell whose image differs in etching rules the shift out.
     fn sat_ll_replicas(&self, sat: &mut Sat) {
+        let meticulous = self.puzzle.rules.meticulous;
+        let etch_differs = |x: CellId, y: CellId| {
+            meticulous && self.puzzle.is_etched(x) != self.puzzle.is_etched(y)
+        };
         let mut letters: std::collections::BTreeMap<u8, Vec<usize>> = Default::default();
         for clue in &self.puzzle.cell_clues {
             if let CellClue::Replica { cell, letter } = *clue {
@@ -177,8 +183,10 @@ impl Solver {
                     // o: the piece of t is that of r shifted by d.
                     for x in 0..rv.len() {
                         if rv[x] != 0 {
-                            match self.sat_ll_shift(x, d).map(|y| tv[y]) {
-                                Some(ty) if ty != 0 => sat.solver.add_clause([-o, -rv[x], ty]),
+                            match self.sat_ll_shift(x, d) {
+                                Some(y) if tv[y] != 0 && !etch_differs(x, y) => {
+                                    sat.solver.add_clause([-o, -rv[x], tv[y]])
+                                }
                                 _ => sat.solver.add_clause([-o, -rv[x]]),
                             }
                         }
@@ -205,7 +213,12 @@ impl Solver {
                     // Some cell x is in exactly one of piece(a) and piece(b) - d.
                     let mut differ = Vec::new();
                     for x in 0..av.len() {
-                        let y = self.sat_ll_shift(x, d).map_or(0, |y| bv[y]);
+                        let shifted = self.sat_ll_shift(x, d);
+                        if av[x] != 0 && shifted.is_some_and(|y| etch_differs(x, y)) {
+                            // Same cells there would still differ in etching.
+                            differ.push(av[x]);
+                        }
+                        let y = shifted.map_or(0, |y| bv[y]);
                         match (av[x], y) {
                             (0, 0) => {}
                             (u, 0) | (0, u) => differ.push(u),
@@ -240,12 +253,47 @@ impl Solver {
         for clue in &self.puzzle.cell_clues {
             let (cell, kind, dir): (CellId, Option<BalanceKind>, Option<Direction>) = match clue {
                 CellClue::Balance { cell, kind } => (*cell, Some(*kind), None),
+                CellClue::AreaAffinity { cell, .. }
+                | CellClue::PolyAffinity { cell, .. }
+                | CellClue::Balloon { cell, .. } => (*cell, None, None),
                 _ => continue,
             };
             if !self.grid.cell_exists[cell] {
                 continue;
             }
             let m = self.sat_ll_member(sat, cell);
+            // Affinity: so many members of one kind (a polyomino affinity
+            // counts its cells; its shape is checked lazily). Balloon: no
+            // member touches the glass on its side.
+            let exact = match clue {
+                CellClue::AreaAffinity { etched, value, .. } => Some((*etched, *value)),
+                CellClue::PolyAffinity { etched, shape, .. } => Some((*etched, shape.cells.len())),
+                _ => None,
+            };
+            if let Some((etched, value)) = exact {
+                let lits: Vec<i32> = (0..m.var.len())
+                    .filter(|&c| m.var[c] != 0 && self.puzzle.is_etched(c) == etched)
+                    .map(|c| m.var[c])
+                    .collect();
+                let cnt = Self::sat_ll_count(sat, &lits);
+                if value > cnt.len() {
+                    sat.solver.add_clause([]);
+                } else {
+                    if value > 0 {
+                        sat.solver.add_clause([cnt[value - 1]]);
+                    }
+                    if value < cnt.len() {
+                        sat.solver.add_clause([-cnt[value]]);
+                    }
+                }
+            }
+            if let CellClue::Balloon { dir, .. } = clue {
+                for c in 0..m.var.len() {
+                    if m.var[c] != 0 && self.touches_glass(c, *dir) {
+                        sat.solver.add_clause([-m.var[c]]);
+                    }
+                }
+            }
             if let Some(dir) = dir {
                 let clause: Vec<i32> = (0..m.var.len())
                     .filter(|&c| m.var[c] != 0 && self.touches_glass(c, dir))

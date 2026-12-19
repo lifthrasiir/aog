@@ -259,12 +259,9 @@ impl Solver {
         let ll = puzzle.uses_ll();
         let has_ll_piece_rules = puzzle.rules.submatch
             || puzzle.rules.sectioned.is_some()
-            || puzzle.cell_clues.iter().any(|c| {
-                matches!(
-                    c,
-                    CellClue::Balance { .. } | CellClue::Anchor { .. } | CellClue::Calipers { .. }
-                )
-            });
+            || puzzle.rules.etched_rules.any()
+            || puzzle.rules.pristine_rules.any()
+            || puzzle.cell_clues.iter().any(CellClue::is_ll_piece_clue);
         let bridges = ll::bridge_pairs(&grid, &puzzle.crossbridges);
         let mut bridge_adj = vec![Vec::new(); nc];
         for &(a, b) in &bridges {
@@ -466,11 +463,14 @@ impl Solver {
         self.apply_watchtower_value_one_optimization();
 
         // Propagation and the native searches know nothing of crossbridges
-        // (pieces connect through edges only there): leave it all to SAT.
-        if !self.bridges.is_empty() {
+        // (pieces connect through edges only there), and they take shapes
+        // without etching as different under delta, mingle shape and
+        // mismatch, wrongly so under meticulous: leave it all to SAT.
+        if !self.bridges.is_empty() || self.puzzle.rules.meticulous {
             tracing::info!(
                 bridges = self.bridges.len(),
-                "crossbridges: SAT backend only"
+                meticulous = self.puzzle.rules.meticulous,
+                "SAT backend only"
             );
             self.solve_sat();
             progress::Progress::clear_line();

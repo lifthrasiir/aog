@@ -190,7 +190,10 @@ impl Solver {
                     CellClue::Rose { .. } | CellClue::Replica { .. } => {}
                     CellClue::Balance { .. }
                     | CellClue::Anchor { .. }
-                    | CellClue::Calipers { .. } => {}
+                    | CellClue::Calipers { .. }
+                    | CellClue::AreaAffinity { .. }
+                    | CellClue::PolyAffinity { .. }
+                    | CellClue::Balloon { .. } => {}
                 }
             }
         }

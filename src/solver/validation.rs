@@ -239,20 +239,27 @@ impl Solver {
                 return false;
             }
         }
-        if rules.match_all
-            && pieces.len() > 1
-            && !pieces
+        let compares = rules.match_all
+            || rules.mismatch
+            || rules.mingle_shape
+            || self
+                .puzzle
+                .edge_clues
                 .iter()
-                .skip(1)
-                .all(|p| p.canonical == pieces[0].canonical)
-        {
+                .any(|cl| matches!(cl.kind, EdgeClueKind::Delta | EdgeClueKind::Gemini));
+        let ids = if compares {
+            self.shape_ids(pieces)
+        } else {
+            Vec::new()
+        };
+        if rules.match_all && pieces.len() > 1 && !ids.iter().all(|&i| i == ids[0]) {
             tracing::debug!(check = "match", "validate failed");
             return false;
         }
         if rules.mismatch {
             for i in 0..pieces.len() {
                 for j in (i + 1)..pieces.len() {
-                    if pieces[i].canonical == pieces[j].canonical {
+                    if ids[i] == ids[j] {
                         tracing::debug!(check = "mismatch", "validate failed");
                         return false;
                     }
@@ -299,7 +306,7 @@ impl Solver {
                 }
                 let p1 = cell_piece[c1];
                 let p2 = cell_piece[c2];
-                if p1 != p2 && pieces[p1].canonical == pieces[p2].canonical {
+                if p1 != p2 && ids[p1] == ids[p2] {
                     tracing::debug!(check = "mingle_shape", "validate failed");
                     return false;
                 }
@@ -340,7 +347,12 @@ impl Solver {
                     }
                 }
                 CellClue::Rose { .. } | CellClue::Replica { .. } => {}
-                CellClue::Balance { .. } | CellClue::Anchor { .. } | CellClue::Calipers { .. } => {
+                CellClue::Balance { .. }
+                | CellClue::Anchor { .. }
+                | CellClue::Calipers { .. }
+                | CellClue::AreaAffinity { .. }
+                | CellClue::PolyAffinity { .. }
+                | CellClue::Balloon { .. } => {
                     if !self.ll_clue_holds(clue, &piece.cells) {
                         return false;
                     }
@@ -458,6 +470,18 @@ impl Solver {
     }
 
     fn validate_edge_clues(&self, pieces: &[Piece], cell_piece: &[usize]) -> bool {
+        let ids = if self.puzzle.rules.meticulous {
+            self.shape_ids(pieces)
+        } else {
+            Vec::new()
+        };
+        let same = |p: usize, q: usize| {
+            if ids.is_empty() {
+                pieces[p].canonical == pieces[q].canonical
+            } else {
+                ids[p] == ids[q]
+            }
+        };
         for clue in &self.puzzle.edge_clues {
             if self.edges[clue.edge] != EdgeState::Cut {
                 return false;
@@ -475,12 +499,12 @@ impl Solver {
             let a2 = pieces[p2].area;
             match clue.kind {
                 EdgeClueKind::Delta => {
-                    if pieces[p1].canonical == pieces[p2].canonical {
+                    if same(p1, p2) {
                         return false;
                     }
                 }
                 EdgeClueKind::Gemini => {
-                    if pieces[p1].canonical != pieces[p2].canonical {
+                    if !same(p1, p2) {
                         return false;
                     }
                 }
@@ -614,7 +638,10 @@ impl Solver {
                     CellClue::Rose { .. } | CellClue::Replica { .. } => {}
                     CellClue::Balance { .. }
                     | CellClue::Anchor { .. }
-                    | CellClue::Calipers { .. } => {}
+                    | CellClue::Calipers { .. }
+                    | CellClue::AreaAffinity { .. }
+                    | CellClue::PolyAffinity { .. }
+                    | CellClue::Balloon { .. } => {}
                 }
             }
         }

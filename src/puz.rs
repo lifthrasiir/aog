@@ -1096,8 +1096,8 @@ mod tests {
     }
 
     #[test]
-    fn convert_ll_unsupported() {
-        // Clues and rules the solver does not know yet still convert.
+    fn convert_ll_affinity() {
+        // Affinity, balloons and the etched/pristine and meticulous rules.
         let puz = concat!(
             "VERSION 1\n",
             "SHAPE 1 1\n",
@@ -1128,6 +1128,10 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
+        let mut p = Parser::new();
+        p.parse(text.as_bytes()).unwrap();
+        assert_eq!(p.puzzle.cell_clues.len(), 6);
+        assert!(p.puzzle.rules.meticulous && p.puzzle.rules.etched_rules.non_boxy);
     }
 
     #[test]

@@ -233,6 +233,28 @@ fn format_cell_clue(cl: &CellClue) -> String {
         }
         .to_string(),
         CellClue::Replica { letter, .. } => format!("[{}]", (b'A' + letter) as char),
+        CellClue::AreaAffinity { etched, value, .. } => {
+            if *etched {
+                format!("{value})")
+            } else {
+                format!("({value}")
+            }
+        }
+        CellClue::PolyAffinity { etched, shape, .. } => {
+            match (polyomino::shape_name(shape), etched) {
+                (Some(name), true) => format!("{name})"),
+                (Some(name), false) => format!("({name}"),
+                (None, true) => format!("poly)\n{}", shape_to_grid(shape)),
+                (None, false) => format!("(poly\n{}", shape_to_grid(shape)),
+            }
+        }
+        CellClue::Balloon { dir, .. } => match dir {
+            Direction::North => "!^",
+            Direction::East => "!>",
+            Direction::South => "!v",
+            Direction::West => "!<",
+        }
+        .to_string(),
     }
 }
 
@@ -419,6 +441,28 @@ pub fn format_parse_output(parser: &Parser) -> String {
     }
     if let Some(n) = r.sectioned {
         rules.push(format!("sectioned {}", n));
+    }
+    if r.meticulous {
+        rules.push("meticulous".into());
+    }
+    for (name, er) in [("etched", &r.etched_rules), ("pristine", &r.pristine_rules)] {
+        if er.boxy {
+            rules.push(format!("{name} boxy"));
+        }
+        if er.non_boxy {
+            rules.push(format!("{name} non-boxy"));
+        }
+        match (er.minimum, er.maximum) {
+            (Some(a), Some(b)) if a == b => rules.push(format!("{name} precision {a}")),
+            (a, b) => {
+                if let Some(a) = a {
+                    rules.push(format!("{name} minimum {a}"));
+                }
+                if let Some(b) = b {
+                    rules.push(format!("{name} maximum {b}"));
+                }
+            }
+        }
     }
     if let Some(v) = r.minimum {
         if let Some(u) = r.maximum {

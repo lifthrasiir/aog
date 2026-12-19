@@ -1145,6 +1145,20 @@ impl Solver {
     fn sat_group_rules(&self, sat: &mut Sat, cut: &[bool], parts: &Parts) -> usize {
         let rules = &self.puzzle.rules;
         let pieces = self.sat_pieces(parts);
+        // Meticulous compares etching too: shape classes then (see
+        // `shape_ids`); otherwise the canonical shapes directly.
+        let ids = if rules.meticulous {
+            self.shape_ids(&pieces)
+        } else {
+            Vec::new()
+        };
+        let same = |p: usize, q: usize| {
+            if ids.is_empty() {
+                pieces[p].canonical == pieces[q].canonical
+            } else {
+                ids[p] == ids[q]
+            }
+        };
         let mut bad: Vec<Vec<usize>> = Vec::new();
         if rules.size_separation || rules.mingle_shape {
             let mut pairs = std::collections::HashSet::new();
@@ -1154,7 +1168,7 @@ impl Solver {
                 if cut[e] && p != q && pairs.insert((p.min(q), p.max(q))) {
                     let (x, y) = (&pieces[p], &pieces[q]);
                     if (rules.size_separation && x.area == y.area)
-                        || (rules.mingle_shape && x.canonical == y.canonical)
+                        || (rules.mingle_shape && same(p, q))
                     {
                         bad.push(vec![p, q]);
                     }
@@ -1174,12 +1188,12 @@ impl Solver {
             let (x, y) = (&pieces[p], &pieces[q]);
             match clue.kind {
                 EdgeClueKind::Delta => {
-                    if x.canonical == y.canonical {
+                    if same(p, q) {
                         bad.push(vec![p, q]);
                     }
                 }
                 EdgeClueKind::Gemini => {
-                    if x.canonical != y.canonical {
+                    if !same(p, q) {
                         if x.area > y.area {
                             let mut clause = self.sat_subtree_cut(sat, cut, a, y.area + 1);
                             clause.extend(self.sat_boundary_uncut(sat, &parts.cells[q], &parts.of));
@@ -1271,10 +1285,15 @@ impl Solver {
         if rules.mismatch {
             let mut first = std::collections::HashMap::new();
             for (p, piece) in pieces.iter().enumerate() {
-                if let Some(&q) = first.get(&piece.canonical) {
+                let key = if ids.is_empty() {
+                    (Some(&piece.canonical), 0)
+                } else {
+                    (None, ids[p])
+                };
+                if let Some(&q) = first.get(&key) {
                     bad.push(vec![q, p]);
                 } else {
-                    first.insert(&piece.canonical, p);
+                    first.insert(key, p);
                 }
             }
         }
@@ -1282,8 +1301,8 @@ impl Solver {
             bad.push(vec![parts.of[a], parts.of[b]]);
         }
         if rules.match_all {
-            for (p, piece) in pieces.iter().enumerate().skip(1) {
-                if piece.canonical != pieces[0].canonical {
+            for p in 1..pieces.len() {
+                if !same(0, p) {
                     bad.push(vec![0, p]);
                 }
             }

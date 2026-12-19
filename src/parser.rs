@@ -156,13 +156,38 @@ impl Parser {
                 self.puzzle.rules.sectioned = rest.trim().parse().ok();
             } else if line == "shape bank" || line.starts_with("shape bank ") {
                 self.parse_shape_bank(&mut i);
-            } else if line == "meticulous"
-                || line.starts_with("etched ")
-                || line.starts_with("pristine ")
+            } else if line == "meticulous" {
+                self.puzzle.rules.meticulous = true;
+            } else if let Some((etched, rest)) = line
+                .strip_prefix("etched ")
+                .map(|r| (true, r))
+                .or_else(|| line.strip_prefix("pristine ").map(|r| (false, r)))
             {
-                // Known LL rules the solver cannot enforce yet: refuse rather
-                // than silently solve a different puzzle.
-                return Err(ParseError(format!("rule `{line}` is not supported yet")));
+                let er = if etched {
+                    &mut self.puzzle.rules.etched_rules
+                } else {
+                    &mut self.puzzle.rules.pristine_rules
+                };
+                let num = |r: &str| -> Result<usize, ParseError> {
+                    r.trim()
+                        .parse()
+                        .map_err(|_| ParseError(format!("bad number in rule `{line}`")))
+                };
+                if rest == "boxy" {
+                    er.boxy = true;
+                } else if rest == "non-boxy" {
+                    er.non_boxy = true;
+                } else if let Some(r) = rest.strip_prefix("precision ") {
+                    let n = num(r)?;
+                    er.minimum = Some(n);
+                    er.maximum = Some(n);
+                } else if let Some(r) = rest.strip_prefix("minimum ") {
+                    er.minimum = Some(num(r)?);
+                } else if let Some(r) = rest.strip_prefix("maximum ") {
+                    er.maximum = Some(num(r)?);
+                } else {
+                    return Err(ParseError(format!("unknown rule `{line}`")));
+                }
             } else {
                 return Err(ParseError(format!("unknown rule `{line}`")));
             }
@@ -570,6 +595,47 @@ impl Parser {
             );
             return Ok(());
         }
+        if let Some(d) = content.strip_prefix('!') {
+            let dir = match d {
+                "^" => Direction::North,
+                ">" => Direction::East,
+                "v" => Direction::South,
+                "<" => Direction::West,
+                _ => return Err(ParseError(format!("unknown cell content `{content}`"))),
+            };
+            push(self, CellClue::Balloon { cell: cid, dir });
+            return Ok(());
+        }
+        // Affinity: `(N`/`(<shape>` pristine, `N)`/`<shape>)` etched.
+        let affinity = match (content.strip_prefix('('), content.strip_suffix(')')) {
+            (Some(r), None) if !r.is_empty() => Some((false, r)),
+            (None, Some(r)) if !r.is_empty() => Some((true, r)),
+            _ => None,
+        };
+        if let Some((etched, inner)) = affinity {
+            if inner.bytes().all(|b| b.is_ascii_digit()) {
+                push(
+                    self,
+                    CellClue::AreaAffinity {
+                        cell: cid,
+                        etched,
+                        value: inner.parse().unwrap(),
+                    },
+                );
+            } else if let Some(shape) = polyomino::get_named_shape(inner) {
+                push(
+                    self,
+                    CellClue::PolyAffinity {
+                        cell: cid,
+                        etched,
+                        shape,
+                    },
+                );
+            } else {
+                return Err(ParseError(format!("unknown cell content `{content}`")));
+            }
+            return Ok(());
+        }
         if content.is_empty() {
             self.grid.cell_exists[cid] = false;
         } else if content == "_" {
@@ -805,12 +871,18 @@ impl Parser {
                         self.puzzle
                             .cell_clues
                             .push(CellClue::Compass { cell: cid, compass });
-                    } else if ctype == "poly" {
+                    } else if matches!(ctype, "poly" | "(poly" | "poly)") {
+                        let clue = |shape: Shape| match ctype {
+                            "poly" => CellClue::Polyomino { cell: cid, shape },
+                            _ => CellClue::PolyAffinity {
+                                cell: cid,
+                                etched: ctype == "poly)",
+                                shape,
+                            },
+                        };
                         if let Some(name) = rest.split_whitespace().nth(2) {
                             if let Some(shape) = polyomino::get_named_shape(name) {
-                                self.puzzle
-                                    .cell_clues
-                                    .push(CellClue::Polyomino { cell: cid, shape });
+                                self.puzzle.cell_clues.push(clue(shape));
                             }
                         } else {
                             i += 1;
@@ -827,10 +899,9 @@ impl Parser {
                                 i += 1;
                             }
                             i -= 1;
-                            self.puzzle.cell_clues.push(CellClue::Polyomino {
-                                cell: cid,
-                                shape: polyomino::parse_shape(&shape_lines),
-                            });
+                            self.puzzle
+                                .cell_clues
+                                .push(clue(polyomino::parse_shape(&shape_lines)));
                         }
                     } else if ctype == "area" {
                         let val: usize = rest
@@ -1326,12 +1397,7 @@ bricky # make it bricky
     fn rejects_unknown_rules() {
         let grid = "+---+\n| _ |\n+---+\n";
         assert!(parse_str(&format!("bricky\n{grid}")).is_ok());
-        for rule in [
-            "meticulous",
-            "etched precision 2",
-            "pristine boxy",
-            "brickly",
-        ] {
+        for rule in ["etched precision", "pristine rectangular", "brickly"] {
             assert!(parse_str(&format!("{rule}\n{grid}")).is_err(), "{rule}");
         }
     }

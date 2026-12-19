@@ -47,6 +47,9 @@ pub(crate) fn bridge_pairs(grid: &Grid, bridges: &[Crossbridge]) -> Vec<(CellId,
     out
 }
 
+/// Cells with their etching, normalized: see `Solver::etch_key`.
+pub(crate) type EtchKey = Vec<(i32, i32, bool)>;
+
 /// Canonical form under rotation only.
 pub(crate) fn canonical_rot(s: &Shape) -> Shape {
     polyomino::canonical_rotation_only(s)
@@ -65,7 +68,8 @@ impl Solver {
     }
 
     /// Whether the piece `cells` satisfies the LL rules and LL cell clues
-    /// it decides alone: submatch, sectioned, balance, anchor and calipers.
+    /// it decides alone: submatch, sectioned, the etched/pristine rules and
+    /// the clues of `ll_clue_holds`.
     pub(crate) fn piece_ll_ok(&self, cells: &[CellId]) -> bool {
         if !self.has_ll_piece_rules {
             return true;
@@ -78,8 +82,35 @@ impl Solver {
             }
         }
         let rules = &self.puzzle.rules;
-        if rules.submatch || rules.sectioned.is_some() {
+        let etch_rules = [(true, &rules.etched_rules), (false, &rules.pristine_rules)];
+        for &(etched, er) in &etch_rules {
+            if er.minimum.is_some() || er.maximum.is_some() {
+                let n = cells
+                    .iter()
+                    .filter(|&&c| self.puzzle.is_etched(c) == etched)
+                    .count();
+                if er.minimum.is_some_and(|m| n < m) || er.maximum.is_some_and(|m| n > m) {
+                    return false;
+                }
+            }
+        }
+        let shaped = etch_rules.iter().any(|(_, er)| er.boxy || er.non_boxy);
+        if rules.submatch || rules.sectioned.is_some() || shaped {
             let sections = self.sections(cells);
+            if shaped {
+                for s in &sections {
+                    let er = if self.puzzle.is_etched(s[0]) {
+                        &rules.etched_rules
+                    } else {
+                        &rules.pristine_rules
+                    };
+                    let (h, w) = self.bbox_dims(s);
+                    let rect = h * w == s.len();
+                    if (er.boxy && !rect) || (er.non_boxy && rect) {
+                        return false;
+                    }
+                }
+            }
             if rules.sectioned.is_some_and(|n| sections.len() != n) {
                 return false;
             }
@@ -101,8 +132,8 @@ impl Solver {
         true
     }
 
-    /// Balance, anchor and calipers clues against the piece `cells`; other
-    /// clues pass.
+    /// Balance, anchor, calipers, affinity and balloon clues against the
+    /// piece `cells`; other clues pass.
     pub(crate) fn ll_clue_holds(&self, clue: &CellClue, cells: &[CellId]) -> bool {
         match clue {
             CellClue::Balance { kind, .. } => {
@@ -114,6 +145,23 @@ impl Solver {
                 let (h, w) = self.bbox_dims(cells);
                 kind.holds(h, w)
             }
+            CellClue::AreaAffinity { etched, value, .. } => {
+                let n = cells
+                    .iter()
+                    .filter(|&&c| self.puzzle.is_etched(c) == *etched)
+                    .count();
+                n == *value
+            }
+            CellClue::PolyAffinity { etched, shape, .. } => {
+                let sub: Vec<CellId> = cells
+                    .iter()
+                    .copied()
+                    .filter(|&c| self.puzzle.is_etched(c) == *etched)
+                    .collect();
+                sub.len() == shape.cells.len()
+                    && polyomino::canonical(&self.raw_shape_of(&sub)) == polyomino::canonical(shape)
+            }
+            CellClue::Balloon { dir, .. } => !cells.iter().any(|&c| self.touches_glass(c, *dir)),
             _ => true,
         }
     }
@@ -194,6 +242,68 @@ impl Solver {
         out
     }
 
+    /// The cells with their etching up to translation (and, if `turn`,
+    /// rotation and reflection): the least of the normalized orientations.
+    pub(crate) fn etch_key(&self, cells: &[CellId], turn: bool) -> EtchKey {
+        let pts: Vec<(i32, i32, bool)> = cells
+            .iter()
+            .map(|&c| {
+                let (r, col) = self.grid.cell_pos(c);
+                (r as i32, col as i32, self.puzzle.is_etched(c))
+            })
+            .collect();
+        let mut best: Option<EtchKey> = None;
+        for t in 0..if turn { 8 } else { 1 } {
+            let mut v: EtchKey = pts
+                .iter()
+                .map(|&(r, c, e)| {
+                    let (r, c) = if t & 4 != 0 { (c, r) } else { (r, c) };
+                    (
+                        if t & 1 != 0 { -r } else { r },
+                        if t & 2 != 0 { -c } else { c },
+                        e,
+                    )
+                })
+                .collect();
+            let r0 = v.iter().map(|p| p.0).min().unwrap_or(0);
+            let c0 = v.iter().map(|p| p.1).min().unwrap_or(0);
+            for p in &mut v {
+                p.0 -= r0;
+                p.1 -= c0;
+            }
+            v.sort_unstable();
+            if best.as_ref().is_none_or(|b| v < *b) {
+                best = Some(v);
+            }
+        }
+        best.unwrap_or_default()
+    }
+
+    /// Shape class of each piece for the comparisons between pieces (match,
+    /// mismatch, mingle shape, delta, gemini): equal ids mean congruent
+    /// pieces, under meticulous also in their etching.
+    pub(crate) fn shape_ids(&self, pieces: &[Piece]) -> Vec<usize> {
+        if self.puzzle.rules.meticulous {
+            let mut m = std::collections::HashMap::new();
+            pieces
+                .iter()
+                .map(|p| {
+                    let n = m.len();
+                    *m.entry(self.etch_key(&p.cells, true)).or_insert(n)
+                })
+                .collect()
+        } else {
+            let mut m = std::collections::HashMap::new();
+            pieces
+                .iter()
+                .map(|p| {
+                    let n = m.len();
+                    *m.entry(&p.canonical).or_insert(n)
+                })
+                .collect()
+        }
+    }
+
     /// Pairs of replica clue cells that violate the replica rule. Pieces with
     /// tags of the same letter are identical in shape and orientation (equal
     /// up to translation), and pieces with different letters differ that way,
@@ -225,8 +335,13 @@ impl Solver {
                     continue;
                 }
                 // `raw_shape_of` normalizes the translation only.
+                let (ca, cb) = (&pieces[pa].cells, &pieces[pb].cells);
                 let same = pa == pb
-                    || self.raw_shape_of(&pieces[pa].cells) == self.raw_shape_of(&pieces[pb].cells);
+                    || if self.puzzle.rules.meticulous {
+                        self.etch_key(ca, false) == self.etch_key(cb, false)
+                    } else {
+                        self.raw_shape_of(ca) == self.raw_shape_of(cb)
+                    };
                 if same != (la == lb) {
                     bad.push((a, b));
                 }
@@ -344,6 +459,100 @@ mod tests {
         assert_eq!(count(&format!("precision 1\n{g}")), 0);
         // Bridged diagonal pairs are no rectangles.
         assert_eq!(count(&format!("non-boxy\n{g}")), 1);
+    }
+
+    #[test]
+    fn area_affinity_counts_the_whole_piece() {
+        let g = |clue: &str| format!("+---+---+---+\n|{clue:^3}.%_%.%_%|\n+---+---+---+\n");
+        assert!(valid(&g("2)"), EdgeState::Uncut));
+        assert!(valid(&g("(1"), EdgeState::Uncut));
+        assert!(!valid(&g("1)"), EdgeState::Uncut));
+        assert!(valid(&g("0)"), EdgeState::Cut));
+        assert!(!valid(&g("(0"), EdgeState::Cut));
+    }
+
+    #[test]
+    fn polyomino_affinity_keeps_gaps() {
+        let g = |clue: &str| format!("+---+---+---+\n|%_%.{clue:^3}.%_%|\n+---+---+---+\n");
+        let gap = format!("{}cell a2 poly)\n#.#\n", g("_"));
+        assert!(valid(&gap, EdgeState::Uncut));
+        assert!(!valid(&g("oo)"), EdgeState::Uncut));
+        assert!(valid(&g("(o"), EdgeState::Uncut));
+        // No etched cell at all fails any etched shape.
+        assert!(!valid(&g("o)"), EdgeState::Cut));
+        let wide = format!("{}cell a2 poly)\n#..#\n", g("_"));
+        assert!(!valid(&wide, EdgeState::Uncut));
+    }
+
+    #[test]
+    fn balloon_keeps_off_its_side() {
+        let g = "+---+---+---+\n| _ .!< . _ |\n+---+---+---+\n";
+        assert!(!valid(g, EdgeState::Uncut));
+        assert!(valid(g, EdgeState::Cut));
+        // A missing cell is glass as well.
+        let hole = "+---+   +---+\n| _ |   |!< |\n+---+   +---+\n";
+        assert!(!valid(hole, EdgeState::Cut));
+    }
+
+    #[test]
+    fn etched_rules_check_sections_and_totals() {
+        let row = "+---+---+---+\n|%_%.%_%. _ |\n+---+---+---+\n";
+        assert!(!valid(
+            &format!("etched maximum 1\n{row}"),
+            EdgeState::Uncut
+        ));
+        assert!(valid(&format!("etched maximum 1\n{row}"), EdgeState::Cut));
+        // The pristine piece a3 has no etched cell.
+        assert!(!valid(
+            &format!("etched precision 1\n{row}"),
+            EdgeState::Cut
+        ));
+        assert!(valid(
+            &format!("pristine maximum 1\n{row}"),
+            EdgeState::Uncut
+        ));
+        assert!(!valid(
+            &format!("pristine minimum 1\n{row}"),
+            EdgeState::Cut
+        ));
+        let ell = "+---+---+\n|%_%.%_%|\n+ . + . +\n|%_%. _ |\n+---+---+\n";
+        assert!(!valid(&format!("etched boxy\n{ell}"), EdgeState::Uncut));
+        assert!(valid(&format!("etched non-boxy\n{ell}"), EdgeState::Uncut));
+        assert!(valid(&format!("pristine boxy\n{ell}"), EdgeState::Uncut));
+        assert!(!valid(
+            &format!("pristine non-boxy\n{ell}"),
+            EdgeState::Uncut
+        ));
+    }
+
+    #[test]
+    fn meticulous_compares_etching() {
+        // Two dominoes, one half etched.
+        let g = "+---+---+---+---+\n|%_%. _ | _ . _ |\n+---+---+---+---+\n";
+        assert!(!valid(&format!("mismatch\n{g}"), EdgeState::Uncut));
+        assert!(valid(
+            &format!("mismatch\nmeticulous\n{g}"),
+            EdgeState::Uncut
+        ));
+        assert!(valid(&format!("match\n{g}"), EdgeState::Uncut));
+        assert!(!valid(&format!("match\nmeticulous\n{g}"), EdgeState::Uncut));
+        // Mirror images in etching: congruent, but no translates.
+        let r = "+-----+---+---+---+\n|%[A]%. _ |[A].%_%|\n+-----+---+---+---+\n";
+        let flip = "+---+---+---+---+\n|%_%. _ | _ .%_%|\n+---+---+---+---+\n";
+        assert!(valid(
+            &format!("match\nmeticulous\n{flip}"),
+            EdgeState::Uncut
+        ));
+        assert!(valid(r, EdgeState::Uncut));
+        assert!(!valid(&format!("meticulous\n{r}"), EdgeState::Uncut));
+        // [E,P] [P,P] and [E] [P] [P,P]; without etching both repeat a shape.
+        assert_eq!(count(&format!("mismatch\nmeticulous\n{g}")), 2);
+        assert_eq!(count(&format!("mismatch\n{g}")), 0);
+        // Different letters on plain translates that differ in etching.
+        let ab =
+            "+-----+-----+-----+-----+\n|%[A]%.  _  | [B] . %_% |\n+-----+-----+-----+-----+\n";
+        assert_eq!(count(&format!("precision 2\n{ab}")), 0);
+        assert_eq!(count(&format!("precision 2\nmeticulous\n{ab}")), 1);
     }
 
     #[test]

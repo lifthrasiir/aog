@@ -170,6 +170,26 @@ pub enum CellClue {
         cell: CellId,
         letter: u8,
     },
+    /// Area affinity: the piece has `value` etched (`N)`) or pristine
+    /// (`(N`) cells.
+    AreaAffinity {
+        cell: CellId,
+        etched: bool,
+        value: usize,
+    },
+    /// Polyomino affinity: the etched (`<shape>)`) or pristine (`(<shape>`)
+    /// cells of the piece, taken together, form `shape` (possibly
+    /// disconnected; rotation and reflection allowed).
+    PolyAffinity {
+        cell: CellId,
+        etched: bool,
+        shape: Shape,
+    },
+    /// Balloon: the piece does not touch the glass on this side.
+    Balloon {
+        cell: CellId,
+        dir: Direction,
+    },
 }
 
 impl CellClue {
@@ -183,8 +203,24 @@ impl CellClue {
             | Self::Balance { cell, .. }
             | Self::Anchor { cell, .. }
             | Self::Calipers { cell, .. }
-            | Self::Replica { cell, .. } => *cell,
+            | Self::Replica { cell, .. }
+            | Self::AreaAffinity { cell, .. }
+            | Self::PolyAffinity { cell, .. }
+            | Self::Balloon { cell, .. } => *cell,
         }
+    }
+
+    /// An LL clue decided by its piece alone (`Solver::ll_clue_holds`).
+    pub fn is_ll_piece_clue(&self) -> bool {
+        matches!(
+            self,
+            Self::Balance { .. }
+                | Self::Anchor { .. }
+                | Self::Calipers { .. }
+                | Self::AreaAffinity { .. }
+                | Self::PolyAffinity { .. }
+                | Self::Balloon { .. }
+        )
     }
 }
 
@@ -231,6 +267,23 @@ pub struct Crossbridge {
     pub kind: BridgeKind,
 }
 
+/// LL rules on the etched or the pristine cells: every such section is
+/// (not) rectangular, and every piece has at least/at most so many such
+/// cells in total.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EtchRules {
+    pub boxy: bool,
+    pub non_boxy: bool,
+    pub minimum: Option<usize>,
+    pub maximum: Option<usize>,
+}
+
+impl EtchRules {
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GlobalRules {
     pub shape_bank: Vec<Shape>,
@@ -249,6 +302,10 @@ pub struct GlobalRules {
     pub submatch: bool,
     /// Every piece consists of exactly this many sections.
     pub sectioned: Option<usize>,
+    /// Shape comparisons between pieces also compare etching.
+    pub meticulous: bool,
+    pub etched_rules: EtchRules,
+    pub pristine_rules: EtchRules,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -273,14 +330,12 @@ impl Puzzle {
         !self.crossbridges.is_empty()
             || self.rules.submatch
             || self.rules.sectioned.is_some()
-            || self.cell_clues.iter().any(|c| {
-                matches!(
-                    c,
-                    CellClue::Balance { .. }
-                        | CellClue::Anchor { .. }
-                        | CellClue::Calipers { .. }
-                        | CellClue::Replica { .. }
-                )
-            })
+            || self.rules.meticulous
+            || self.rules.etched_rules.any()
+            || self.rules.pristine_rules.any()
+            || self
+                .cell_clues
+                .iter()
+                .any(|c| c.is_ll_piece_clue() || matches!(c, CellClue::Replica { .. }))
     }
 }
