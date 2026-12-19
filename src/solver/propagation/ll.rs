@@ -6,6 +6,11 @@
 //! those of its region upper bounds. This rules out components whose clues
 //! can no longer hold, checks sealed components in full, and cuts edges
 //! whose merge would exceed a bound that only grows with the piece.
+//!
+//! Sections (see `ll.rs`) are bounded the same way. A group of same-kind
+//! cells of a component is a part of one section; it is closed when every
+//! same-kind neighbour outside the component lies across a Cut edge, and
+//! then it is a whole section of the piece, distinct from every other.
 
 use crate::solver::Solver;
 use crate::types::*;
@@ -294,8 +299,24 @@ impl Solver {
             loads.push(Some(ld));
         }
 
-        // Merges that would break a bound which only grows with the piece.
+        // Sections of growing components.
         let mut cut = Vec::new();
+        let mut uncut = Vec::new();
+        let rules = &self.puzzle.rules;
+        let section_rules = rules.submatch
+            || rules.sectioned.is_some()
+            || [&rules.etched_rules, &rules.pristine_rules]
+                .iter()
+                .any(|er| er.boxy || er.non_boxy);
+        if section_rules && self.bridges.is_empty() {
+            for ci in 0..num_comp {
+                if !self.comp_cells[ci].is_empty() && !self.is_sealed(ci) {
+                    self.ll_sections(ci, &mut cut, &mut uncut)?;
+                }
+            }
+        }
+
+        // Merges that would break a bound which only grows with the piece.
         for e in 0..self.grid.num_edges() {
             if self.edges[e] != EdgeState::Unknown {
                 continue;
@@ -321,14 +342,169 @@ impl Solver {
                 cut.push(e);
             }
         }
+        cut.sort_unstable();
+        cut.dedup();
+        uncut.sort_unstable();
+        uncut.dedup();
         for &e in &cut {
             if !self.set_edge(e, EdgeState::Cut) {
                 return Err(());
             }
         }
-        if !cut.is_empty() {
-            tracing::debug!(cut = cut.len(), "ll merges cut");
+        for &e in &uncut {
+            if !self.set_edge(e, EdgeState::Uncut) {
+                return Err(());
+            }
         }
-        Ok(!cut.is_empty())
+        if !cut.is_empty() || !uncut.is_empty() {
+            tracing::debug!(cut = cut.len(), uncut = uncut.len(), "ll forced");
+        }
+        Ok(!cut.is_empty() || !uncut.is_empty())
+    }
+
+    /// Section bounds of growing component `ci` (see the module
+    /// documentation): pushes forced edges, or fails.
+    fn ll_sections(
+        &self,
+        ci: usize,
+        cut: &mut Vec<EdgeId>,
+        uncut: &mut Vec<EdgeId>,
+    ) -> Result<(), ()> {
+        let rules = &self.puzzle.rules;
+        let cells = &self.comp_cells[ci];
+        let in_comp = |c: CellId| self.grid.cell_exists[c] && self.curr_comp_id[c] == ci;
+        let etched = |c: CellId| self.puzzle.is_etched(c);
+        // Groups: (cells, open).
+        let mut group_of: std::collections::HashMap<CellId, usize> = Default::default();
+        let mut groups: Vec<(Vec<CellId>, bool)> = Vec::new();
+        for &s in cells {
+            if group_of.contains_key(&s) {
+                continue;
+            }
+            let g = groups.len();
+            group_of.insert(s, g);
+            let mut members = vec![s];
+            let mut open = false;
+            let mut i = 0;
+            while i < members.len() {
+                let c = members[i];
+                i += 1;
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    let (a, b) = self.grid.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    if !self.grid.cell_exists[o] || etched(o) != etched(s) {
+                        continue;
+                    }
+                    if in_comp(o) {
+                        if let std::collections::hash_map::Entry::Vacant(v) = group_of.entry(o) {
+                            v.insert(g);
+                            members.push(o);
+                        }
+                    } else if self.edges[e] != EdgeState::Cut {
+                        open = true;
+                    }
+                }
+            }
+            groups.push((members, open));
+        }
+        let closed = groups.iter().filter(|(_, open)| !open).count();
+        let any_open = groups.iter().any(|(_, open)| *open);
+
+        if let Some(n) = rules.sectioned {
+            if closed + usize::from(any_open) > n {
+                return Err(());
+            }
+            if closed == n {
+                // Complete: whatever joins it would be another section.
+                for &c in cells {
+                    for e in self.grid.cell_edges(c).into_iter().flatten() {
+                        let (a, b) = self.grid.edge_cells(e);
+                        let o = if a == c { b } else { a };
+                        if self.grid.cell_exists[o]
+                            && !in_comp(o)
+                            && self.edges[e] == EdgeState::Unknown
+                        {
+                            cut.push(e);
+                        }
+                    }
+                }
+            }
+        }
+
+        if rules.submatch {
+            if let Some((first, _)) = groups.iter().find(|(_, open)| !open) {
+                let key = self.submatch_key(first);
+                let size = first.len();
+                for (g, open) in &groups {
+                    if g.len() > size || (!open && self.submatch_key(g) != key) {
+                        return Err(());
+                    }
+                    if *open && g.len() == size {
+                        // Full size: no same-kind cell may join it.
+                        for &c in g {
+                            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                                let (a, b) = self.grid.edge_cells(e);
+                                let o = if a == c { b } else { a };
+                                if self.grid.cell_exists[o]
+                                    && !in_comp(o)
+                                    && etched(o) == etched(c)
+                                    && self.edges[e] == EdgeState::Unknown
+                                {
+                                    cut.push(e);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (g, open) in &groups {
+            let er = if etched(g[0]) {
+                &rules.etched_rules
+            } else {
+                &rules.pristine_rules
+            };
+            if !er.boxy && !er.non_boxy {
+                continue;
+            }
+            let (h, w) = self.bbox_dims(g);
+            let rect = h * w == g.len();
+            if !open && ((er.boxy && !rect) || (er.non_boxy && rect)) {
+                return Err(());
+            }
+            if er.boxy && !rect {
+                // The section is a rectangle around the group: every cell of
+                // its bounding box is of that kind and in this piece.
+                let (mut r0, mut c0) = (usize::MAX, usize::MAX);
+                for &c in g {
+                    let (r, col) = self.grid.cell_pos(c);
+                    r0 = r0.min(r);
+                    c0 = c0.min(col);
+                }
+                for r in r0..r0 + h {
+                    for col in c0..c0 + w {
+                        let c = self.grid.cell_id(r, col);
+                        if !self.grid.cell_exists[c] || etched(c) != etched(g[0]) {
+                            return Err(());
+                        }
+                        for e in self.grid.cell_edges(c).into_iter().flatten() {
+                            let (a, b) = self.grid.edge_cells(e);
+                            let o = if a == c { b } else { a };
+                            let (orow, ocol) = self.grid.cell_pos(o);
+                            let inside =
+                                (r0..r0 + h).contains(&orow) && (c0..c0 + w).contains(&ocol);
+                            if inside
+                                && self.grid.cell_exists[o]
+                                && self.edges[e] != EdgeState::Uncut
+                            {
+                                uncut.push(e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
