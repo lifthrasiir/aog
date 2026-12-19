@@ -160,7 +160,59 @@ impl Solver {
             }
             sat.solver.add_clause([-proot[c], count[c][want - 1]]);
         }
+        if want >= 2 {
+            self.sat_sections_touch(sat, &links);
+        }
         tracing::info!(sections = want, "sat sectioned: counting encoding");
+    }
+}
+
+impl Solver {
+    /// With two sections or more, every section borders one of the other
+    /// kind in its piece: each cell has an uncut link to a cell of the
+    /// other kind, or a parent of its own kind and lower rank across an
+    /// uncut link, so a chain of parents reaches such a border. Implied by
+    /// the count, but not found from it.
+    fn sat_sections_touch(&self, sat: &mut Sat, links: &[(usize, usize, i32)]) {
+        let n = self.grid.num_cells();
+        let etched = |c: usize| self.puzzle.is_etched(c);
+        let bits = (usize::BITS - n.leading_zeros()) as usize;
+        let rank: Vec<Vec<i32>> = (0..n)
+            .map(|c| {
+                if self.grid.cell_exists[c] {
+                    (0..bits).map(|_| sat.new_var()).collect()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let mut options: Vec<Vec<i32>> = vec![Vec::new(); n];
+        for &(a, b, u) in links {
+            if etched(a) != etched(b) {
+                // A border: the link itself (always there for a bridge).
+                if u == 0 {
+                    options[a].push(0);
+                    options[b].push(0);
+                } else {
+                    options[a].push(u);
+                    options[b].push(u);
+                }
+                continue;
+            }
+            for (c, o) in [(a, b), (b, a)] {
+                let p = sat.new_var();
+                if u != 0 {
+                    sat.solver.add_clause([-p, u]);
+                }
+                sat_rank_greater(sat, p, &rank[c], &rank[o]);
+                options[c].push(p);
+            }
+        }
+        for c in (0..n).filter(|&c| self.grid.cell_exists[c]) {
+            if !options[c].contains(&0) {
+                sat.solver.add_clause(options[c].clone());
+            }
+        }
     }
 }
 
