@@ -923,7 +923,27 @@ mod tests {
 
     #[test]
     fn ll_searches_keep_every_solution() {
-        let cases: [(&str, &[&[&str]]); 15] = [
+        let cases: [(&str, &[&[&str]]); 18] = [
+            (
+                "",
+                &[
+                    &["[A]", "_", "_", "[A]"],
+                    &["_", "[B]", "_", "_"],
+                    &["[A]", "_", "_", "[B]"],
+                ],
+            ),
+            (
+                "maximum 4",
+                &[
+                    &["[A]", "_", "[B]", "_"],
+                    &["_", "_", "_", "[A]"],
+                    &["_", "[A]", "_", "_"],
+                ],
+            ),
+            (
+                "",
+                &[&["[A]", "[A]", "_"], &["_", "_", "_"], &["[B]", "_", "[A]"]],
+            ),
             (
                 "maximum 3",
                 &[&["(", "*_", "_", "*_"], &["_", "_", ")", "*_"]],
@@ -1000,7 +1020,14 @@ mod tests {
         };
         let mut solved = 0;
         for (rules, lines) in cases {
-            for extra in ["", "\nmaximum 3", "\nminimum 3", "\nprecision 4"] {
+            // Brute force doubles with every edge: vary the larger grids less.
+            let big = lines.len() * lines[0].len() > 9;
+            let extras: &[&str] = if big {
+                &[""]
+            } else {
+                &["", "\nmaximum 3", "\nminimum 3", "\nprecision 4"]
+            };
+            for extra in extras {
                 let rules = format!("{rules}{extra}");
                 let input = ll_grid(&rules, lines);
                 let sols = brute_solutions(&input);

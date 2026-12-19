@@ -393,6 +393,7 @@ impl Solver {
             })
             .collect();
         s.prop.gemini_classes = s.gemini_classes();
+        s.prop.replica_classes = s.replica_classes();
         s
     }
 

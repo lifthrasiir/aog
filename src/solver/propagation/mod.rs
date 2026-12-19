@@ -58,6 +58,10 @@ pub(crate) struct PropagationState {
     pub(crate) comp_epoch: u64,
     /// Classes of cells joined by gemini edges: their pieces are congruent.
     pub(crate) gemini_classes: Vec<Vec<CellId>>,
+    /// Replica letters and the cells holding them (`replica_classes`).
+    pub(crate) replica_classes: Vec<(u8, Vec<CellId>)>,
+    /// Fixed polyominoes (normalized cells) by area, filled on demand.
+    pub(crate) fixed_polyominoes: Vec<Vec<Vec<(i32, i32)>>>,
 }
 
 impl PropagationState {
@@ -88,6 +92,8 @@ impl PropagationState {
             sealed_list: Vec::new(),
             comp_epoch: u64::MAX,
             gemini_classes: Vec::new(),
+            replica_classes: Vec::new(),
+            fixed_polyominoes: Vec::new(),
         }
     }
 }
@@ -239,7 +245,9 @@ impl Solver {
             );
             run_prop!(
                 "gemini_shapes",
-                self.comps_fresh() && !self.prop.gemini_classes.is_empty(),
+                self.comps_fresh()
+                    && !(self.prop.gemini_classes.is_empty()
+                        && self.prop.replica_classes.is_empty()),
                 self.propagate_gemini_shapes()
             );
             run_prop!(

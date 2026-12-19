@@ -5,7 +5,8 @@
 //! narrowed to a fixpoint by
 //! - size separation: a piece of known area v rules v out for every piece it
 //!   touches across a Cut edge;
-//! - inequality, difference and gemini clues between two components;
+//! - inequality, difference and gemini clues between two components, and
+//!   replica clues of one letter;
 //! - reach: the components allowing v that are joined by Unknown edges must
 //!   hold at least v cells, or none of them can have area v.
 //!
@@ -104,6 +105,7 @@ impl Solver {
             && (self.puzzle.rules.size_separation
                 || self.puzzle.rules.solitude
                 || !self.puzzle.edge_clues.is_empty()
+                || !self.prop.replica_classes.is_empty()
                 || self
                     .puzzle
                     .cell_clues
@@ -183,6 +185,16 @@ impl Solver {
                 EdgeClueKind::Diff { value } => diff.push((a, b, value)),
                 EdgeClueKind::Gemini => same.push((a, b)),
                 EdgeClueKind::Delta => {}
+            }
+        }
+        // Pieces of one replica letter have one shape, hence one area.
+        for (_, seeds) in &self.prop.replica_classes {
+            let a = self.curr_comp_id[seeds[0]];
+            for &c in &seeds[1..] {
+                let b = self.curr_comp_id[c];
+                if a != b {
+                    same.push((a, b));
+                }
             }
         }
 

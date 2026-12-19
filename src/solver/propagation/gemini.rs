@@ -6,6 +6,13 @@
 //! a contradiction, and edges inside (or on the boundary of) all of them are
 //! forced Uncut (or Cut). This turns a closed gemini piece into the
 //! equivalent of a polyomino clue on its partners.
+//!
+//! Replica clues of one letter form such a class too, with translations
+//! only, and their placements may not hold a replica clue of another letter.
+//! While no piece of a replica class is sealed but its area is small, every
+//! fixed polyomino of that area is tried as the common shape: one that some
+//! seed cannot be placed with is out, and edges all placements of the
+//! remaining shapes agree on are forced.
 
 use super::super::Solver;
 use crate::polyomino;
@@ -14,6 +21,9 @@ use crate::types::*;
 /// Shapes larger than this are not placed (each check costs 8 x area
 /// placements of area cells).
 const MAX_PLACED_AREA: usize = 400;
+
+/// Unsealed replica classes try every fixed polyomino up to this area.
+const MAX_FIXED_AREA: usize = 6;
 
 impl Solver {
     /// Classes of at least two cells joined by gemini edges between existing
@@ -50,13 +60,44 @@ impl Solver {
         out
     }
 
+    /// The replica letter of cell `c`, if it holds one.
+    pub(crate) fn replica_letter(&self, c: CellId) -> Option<u8> {
+        self.cell_clues_indexed[c]
+            .iter()
+            .find_map(|&i| match self.puzzle.cell_clues[i] {
+                CellClue::Replica { letter, .. } => Some(letter),
+                _ => None,
+            })
+    }
+
+    /// Cells holding replica clues, by letter, for letters on two or more.
+    pub(crate) fn replica_classes(&self) -> Vec<(u8, Vec<CellId>)> {
+        let mut classes: std::collections::BTreeMap<u8, Vec<CellId>> = Default::default();
+        for c in 0..self.grid.num_cells() {
+            if let Some(l) = self.replica_letter(c) {
+                classes.entry(l).or_default().push(c);
+            }
+        }
+        classes.into_iter().filter(|(_, v)| v.len() >= 2).collect()
+    }
+
     /// See the module documentation. Requires fresh components.
     pub(crate) fn propagate_gemini_shapes(&mut self) -> Result<bool, ()> {
         let mut forced: Vec<(EdgeId, EdgeState)> = Vec::new();
         for k in 0..self.prop.gemini_classes.len() {
             let seeds = std::mem::take(&mut self.prop.gemini_classes[k]);
-            let r = self.gemini_class_forced(&seeds, &mut forced);
+            let r = self.gemini_class_forced(&seeds, None, &mut forced);
             self.prop.gemini_classes[k] = seeds;
+            r?;
+        }
+        for k in 0..self.prop.replica_classes.len() {
+            let (letter, seeds) = std::mem::take(&mut self.prop.replica_classes[k]);
+            let r = if seeds.iter().any(|&c| self.is_sealed(self.curr_comp_id[c])) {
+                self.gemini_class_forced(&seeds, Some(letter), &mut forced)
+            } else {
+                self.replica_shapes_forced(letter, &seeds, &mut forced)
+            };
+            self.prop.replica_classes[k] = (letter, seeds);
             r?;
         }
         let mut progress = false;
@@ -73,9 +114,11 @@ impl Solver {
         Ok(progress)
     }
 
+    /// `replica`: the class of that replica letter (translations only).
     fn gemini_class_forced(
         &self,
         seeds: &[CellId],
+        replica: Option<u8>,
         forced: &mut Vec<(EdgeId, EdgeState)>,
     ) -> Result<(), ()> {
         let comps: Vec<usize> = seeds.iter().map(|&s| self.curr_comp_id[s]).collect();
@@ -91,8 +134,23 @@ impl Solver {
             (r as i32, col as i32)
         };
         let tcells: Vec<(i32, i32)> = self.comp_cells[template].iter().map(|&c| pos(c)).collect();
-        let orients = polyomino::orientations(&tcells);
-        let canon = polyomino::canonical(&polyomino::make_shape(&tcells));
+        // Shapes compare up to rotation and reflection, or up to translation.
+        let key = |cells: &[(i32, i32)]| {
+            let shape = polyomino::make_shape(cells);
+            if replica.is_some() {
+                let mut v = shape.cells.clone();
+                v.sort_unstable();
+                v
+            } else {
+                polyomino::canonical(&shape).cells
+            }
+        };
+        let orients = if replica.is_some() {
+            vec![tcells.clone()]
+        } else {
+            polyomino::orientations(&tcells)
+        };
+        let canon = key(&tcells);
 
         let mut done: Vec<usize> = vec![template];
         for &ci in &comps {
@@ -102,7 +160,7 @@ impl Solver {
             done.push(ci);
             if self.is_sealed(ci) {
                 let cells: Vec<(i32, i32)> = self.comp_cells[ci].iter().map(|&c| pos(c)).collect();
-                if polyomino::canonical(&polyomino::make_shape(&cells)) != canon {
+                if key(&cells) != canon {
                     return Err(());
                 }
                 continue;
@@ -110,7 +168,143 @@ impl Solver {
             if self.curr_comp_sz[ci] > tsz || self.curr_target_area[ci].is_some_and(|t| t != tsz) {
                 return Err(());
             }
-            self.gemini_place(ci, &orients, forced)?;
+            self.gemini_place(ci, &orients, replica, forced)?;
+        }
+        Ok(())
+    }
+
+    /// The unsealed replica class `letter` (see the module documentation).
+    fn replica_shapes_forced(
+        &mut self,
+        letter: u8,
+        seeds: &[CellId],
+        forced: &mut Vec<(EdgeId, EdgeState)>,
+    ) -> Result<(), ()> {
+        // Areas every seed's piece allows.
+        let (mut lo, mut hi) = (self.eff_min_area, self.eff_max_area);
+        for &s in seeds {
+            let ci = self.curr_comp_id[s];
+            lo = lo
+                .max(self.curr_comp_sz[ci])
+                .max(self.prop.curr_min_area[ci]);
+            hi = hi.min(self.prop.curr_max_area[ci]);
+            if let Some(t) = self.curr_target_area[ci] {
+                (lo, hi) = (lo.max(t), hi.min(t));
+            }
+        }
+        if lo > hi {
+            return Err(());
+        }
+        if hi > MAX_FIXED_AREA {
+            return Ok(());
+        }
+        while self.prop.fixed_polyominoes.len() <= hi {
+            let a = self.prop.fixed_polyominoes.len();
+            let fixed = polyomino::enumerate_free_polyominoes(a)
+                .iter()
+                .flat_map(|sh| polyomino::orientations(&sh.cells))
+                .collect();
+            self.prop.fixed_polyominoes.push(fixed);
+        }
+        let n = self.grid.num_cells();
+        let ne = self.grid.num_edges();
+        let (rows, cols) = (self.grid.rows as i32, self.grid.cols as i32);
+        let mut in_p = vec![false; n];
+        let mut comp_count: Vec<usize> = vec![0; self.curr_comp_sz.len()];
+        // Per seed: placements of surviving shapes, and how many of them
+        // have each edge inside or on the boundary.
+        let mut count = vec![0u32; seeds.len()];
+        let mut inside = vec![vec![0u32; ne]; seeds.len()];
+        let mut boundary = vec![vec![0u32; ne]; seeds.len()];
+        let mut placements: Vec<Vec<Vec<CellId>>> = vec![Vec::new(); seeds.len()];
+        let mut cells: Vec<CellId> = Vec::new();
+        for area in lo..=hi {
+            for shape in &self.prop.fixed_polyominoes[area] {
+                for p in placements.iter_mut() {
+                    p.clear();
+                }
+                let mut alive = true;
+                for (k, &seed) in seeds.iter().enumerate() {
+                    let (sr, sc) = {
+                        let (r, c) = self.grid.cell_pos(seed);
+                        (r as i32, c as i32)
+                    };
+                    'place: for &(pr, pc) in shape {
+                        let (dr, dc) = (sr - pr, sc - pc);
+                        cells.clear();
+                        for &(r, c) in shape {
+                            let (r, c) = (r + dr, c + dc);
+                            if r < 0 || c < 0 || r >= rows || c >= cols {
+                                continue 'place;
+                            }
+                            let id = self.grid.cell_id(r as usize, c as usize);
+                            if !self.grid.cell_exists[id]
+                                || self.replica_letter(id).is_some_and(|l| l != letter)
+                            {
+                                continue 'place;
+                            }
+                            cells.push(id);
+                        }
+                        for &c in &cells {
+                            in_p[c] = true;
+                        }
+                        let ok = self.gemini_placement_ok(&cells, &in_p, &mut comp_count);
+                        for &c in &cells {
+                            in_p[c] = false;
+                        }
+                        if ok {
+                            placements[k].push(cells.clone());
+                        }
+                    }
+                    if placements[k].is_empty() {
+                        alive = false;
+                        break;
+                    }
+                }
+                if !alive {
+                    continue;
+                }
+                for (k, ps) in placements.iter().enumerate() {
+                    for cells in ps {
+                        count[k] += 1;
+                        for &c in cells {
+                            in_p[c] = true;
+                        }
+                        for &c in cells {
+                            for e in self.grid.cell_edges(c).into_iter().flatten() {
+                                let (a, b) = self.grid.edge_cells(e);
+                                let o = if a == c { b } else { a };
+                                if !self.grid.cell_exists[o] {
+                                    continue;
+                                }
+                                if !in_p[o] {
+                                    boundary[k][e] += 1;
+                                } else if c < o {
+                                    inside[k][e] += 1;
+                                }
+                            }
+                        }
+                        for &c in cells {
+                            in_p[c] = false;
+                        }
+                    }
+                }
+            }
+        }
+        for k in 0..seeds.len() {
+            if count[k] == 0 {
+                return Err(());
+            }
+            for e in 0..ne {
+                if self.edges[e] != EdgeState::Unknown {
+                    continue;
+                }
+                if inside[k][e] == count[k] {
+                    forced.push((e, EdgeState::Uncut));
+                } else if boundary[k][e] == count[k] {
+                    forced.push((e, EdgeState::Cut));
+                }
+            }
         }
         Ok(())
     }
@@ -121,6 +315,7 @@ impl Solver {
         &self,
         ci: usize,
         orients: &[Vec<(i32, i32)>],
+        replica: Option<u8>,
         forced: &mut Vec<(EdgeId, EdgeState)>,
     ) -> Result<(), ()> {
         let (rows, cols) = (self.grid.rows as i32, self.grid.cols as i32);
@@ -150,6 +345,11 @@ impl Solver {
                     }
                     let id = self.grid.cell_id(r as usize, c as usize);
                     if !self.grid.cell_exists[id] {
+                        continue 'place;
+                    }
+                    if replica.is_some()
+                        && self.replica_letter(id).is_some_and(|l| Some(l) != replica)
+                    {
                         continue 'place;
                     }
                     cells.push(id);
@@ -292,5 +492,33 @@ mod tests {
         assert_eq!(s.edges[s.grid.v_edge(0, 2)], EdgeState::Uncut);
         assert_eq!(s.edges[s.grid.h_edge(0, 2)], EdgeState::Uncut);
         assert_eq!(s.edges[s.grid.v_edge(0, 3)], EdgeState::Cut);
+    }
+
+    #[test]
+    fn replica_class_tries_every_fixed_shape() {
+        // The column a1-c1 admits only a vertical I tromino as the A shape,
+        // so a4's piece is {a4, b4, c4}; nothing is sealed yet.
+        let mut s = make_solver(
+            "\
+precision 3
+
++---+---+---+---+
+|[A]| _ . _ .[A]|
++ . + . + . + . +
+| _ | _ . _ . _ |
++ . + . + . + . +
+| _ | _ . _ . _ |
++---+---+---+---+
+",
+        );
+        s.total_cells = s.grid.total_existing_cells();
+        s.compute_area_bounds();
+        s.in_probing = true;
+        assert!(s.propagate().is_ok());
+        assert_eq!(s.edges[s.grid.h_edge(0, 3)], EdgeState::Uncut);
+        assert_eq!(s.edges[s.grid.h_edge(1, 3)], EdgeState::Uncut);
+        for r in 0..3 {
+            assert_eq!(s.edges[s.grid.v_edge(r, 2)], EdgeState::Cut);
+        }
     }
 }
