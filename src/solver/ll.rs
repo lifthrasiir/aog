@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn ll_searches_keep_every_solution() {
-        let cases: [(&str, &[&[&str]]); 39] = [
+        let cases: [(&str, &[&[&str]]); 48] = [
             (
                 "maximum 2",
                 &[&["<!>", "_", "_"], &["_", "_", "_"], &["<->", "_", "<!>"]],
@@ -1121,6 +1121,47 @@ mod tests {
                     &["_", "_", "_", "_"],
                     &["*_", "*_", "_", "*_"],
                 ],
+            ),
+            // Affinity clues of distinct values adding up to every cell of
+            // their kind: one in every piece, and under sectioned 2 and the
+            // boxy rule of that kind the sections tile those cells.
+            (
+                "sectioned 2",
+                &[&["*_", "3)", "_"], &["*_", "_", "2)"], &["*_", "*_", "*_"]],
+            ),
+            (
+                "sectioned 2",
+                &[&["*_", "*_", "_"], &["*_", "*(2", "_"], &["_", "(3", "_"]],
+            ),
+            (
+                "etched boxy\nsectioned 2",
+                &[&["*_", "*_", "*_"], &["_", "_", "3)"], &["*_", "1)", "_"]],
+            ),
+            (
+                "etched boxy\nsectioned 2",
+                &[&["*_", "3)", "*_"], &["*_", "_", "*_"], &["*_", "_", "2)"]],
+            ),
+            (
+                "pristine boxy\nsectioned 2",
+                &[&["*(3", "*_", "_"], &["*_", "*_", "_"], &["*_", "(1", "_"]],
+            ),
+            // Not so: values short of the cells, a value twice, sections
+            // not rectangular, several tilings.
+            (
+                "etched boxy\nsectioned 2",
+                &[&["2)", "*_", "*_"], &["_", "_", "*_"], &["_", "_", "*_"]],
+            ),
+            (
+                "etched boxy\nsectioned 2",
+                &[&["_", "*2)", "*2)"], &["_", "_", "_"], &["*_", "_", "*_"]],
+            ),
+            (
+                "sectioned 2",
+                &[&["1)", "_", "_"], &["*_", "*_", "_"], &["*_", "*3)", "_"]],
+            ),
+            (
+                "etched boxy\nsectioned 2",
+                &[&["_", "_", "1)"], &["_", "*_", "_"], &["_", "*2)", "*_"]],
             ),
         ];
         // Every solution survives the searches from states that pin part of

@@ -153,14 +153,14 @@ impl Solver {
     /// that check the derivation build without it.
     pub(crate) fn new_with(mut puzzle: Puzzle, grid: Grid, derive: bool) -> Self {
         let shapes_infeasible = !shapes::prefilter_disconnected_shapes(&mut puzzle);
+        let total_cells = grid.total_existing_cells();
+        let ll_etched = (0..grid.num_cells())
+            .filter(|&c| grid.cell_exists[c] && puzzle.is_etched(c))
+            .count();
         let ll_counts = {
-            let total = grid.total_existing_cells();
-            let etched = (0..grid.num_cells())
-                .filter(|&c| grid.cell_exists[c] && puzzle.is_etched(c))
-                .count();
             let r = &puzzle.rules;
-            let area = (r.minimum.unwrap_or(1), r.maximum.unwrap_or(total));
-            ll_derive::CountRanges::new(r, area, etched, total - etched)
+            let area = (r.minimum.unwrap_or(1), r.maximum.unwrap_or(total_cells));
+            ll_derive::CountRanges::new(r, area, ll_etched, total_cells - ll_etched)
         };
         let implied = if derive {
             ll_derive::add_implied_areas(&mut puzzle, &ll_counts)
@@ -177,6 +177,19 @@ impl Solver {
         };
         if implied > 0 {
             tracing::info!(implied, "affinity clues implied by area clues");
+        }
+        let implied = if derive {
+            ll_derive::add_implied_roses(
+                &mut puzzle,
+                &ll_counts,
+                ll_etched,
+                total_cells - ll_etched,
+            )
+        } else {
+            0
+        };
+        if implied > 0 {
+            tracing::info!(implied, "rose clues implied by LL clues");
         }
         let n = grid.num_edges();
         let nc = grid.num_cells();
@@ -510,6 +523,20 @@ impl Solver {
             self.set_edge(eid, EdgeState::Cut);
         }
         self.propagate_palisade();
+        match ll_derive::section_tilings(&self.grid, &self.puzzle, &self.edges) {
+            Ok(forced) => {
+                if !forced.is_empty() {
+                    tracing::info!(edges = forced.len(), "edges fixed by section tilings");
+                }
+                for (e, state) in forced {
+                    self.set_edge(e, state);
+                }
+            }
+            Err(()) => {
+                tracing::info!("no section tiling");
+                return 0;
+            }
+        }
 
         self.apply_watchtower_value_one_optimization();
 
