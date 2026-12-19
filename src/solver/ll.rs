@@ -693,6 +693,31 @@ mod tests {
     }
 
     #[test]
+    fn sat_bridged_counts_keep_every_solution() {
+        for (a, b) in [
+            ("3", "_"),
+            ("2", "4"),
+            ("S1", "_"),
+            ("E1S1", "N1"),
+            ("c", "W1"),
+            ("S2", "N0E0"),
+        ] {
+            let input = format!(
+                "+---+------+------+\n\
+                 | _ | {a:<4} .  _   |\n\
+                 +---X------+  .   +\n\
+                 | _ |  _   .  _   |\n\
+                 + . +  .   +  .   +\n\
+                 | _ .  _   . {b:<4} |\n\
+                 +---+------+------+\n"
+            );
+            let mut s = make_solver(&input);
+            s.only_sat = true;
+            assert_eq!(s.solve(), brute_count(&input), "{a} {b}");
+        }
+    }
+
+    #[test]
     fn meticulous_compares_etching() {
         // Two dominoes, one half etched.
         let g = "+---+---+---+---+\n|%_%. _ | _ . _ |\n+---+---+---+---+\n";

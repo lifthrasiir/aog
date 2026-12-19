@@ -249,6 +249,25 @@ impl Solver {
         }
     }
 
+    /// Exactly `value` members among the cells `pick` admits.
+    fn sat_ll_exactly(sat: &mut Sat, m: &Membership, value: usize, pick: impl Fn(CellId) -> bool) {
+        let lits: Vec<i32> = (0..m.var.len())
+            .filter(|&c| m.var[c] != 0 && pick(c))
+            .map(|c| m.var[c])
+            .collect();
+        let cnt = Self::sat_ll_count(sat, &lits);
+        if value > cnt.len() {
+            sat.solver.add_clause([]);
+        } else {
+            if value > 0 {
+                sat.solver.add_clause([cnt[value - 1]]);
+            }
+            if value < cnt.len() {
+                sat.solver.add_clause([-cnt[value]]);
+            }
+        }
+    }
+
     /// Unary counts `x` > `y`.
     fn sat_ll_more(sat: &mut Sat, x: &[i32], y: &[i32]) {
         match x.first() {
@@ -282,6 +301,12 @@ impl Solver {
             let (cell, kind, dir): (CellId, Option<BalanceKind>, Option<Direction>) = match clue {
                 CellClue::Balance { cell, kind } => (*cell, Some(*kind), None),
                 CellClue::Anchor { cell, dir } => (*cell, None, Some(*dir)),
+                // `sat_anchor` counts these, over edges only.
+                CellClue::Area { cell, .. } | CellClue::Compass { cell, .. }
+                    if !self.bridges.is_empty() =>
+                {
+                    (*cell, None, None)
+                }
                 CellClue::AreaAffinity { cell, .. }
                 | CellClue::Calipers { cell, .. }
                 | CellClue::PolyAffinity { cell, .. }
@@ -301,21 +326,30 @@ impl Solver {
                 _ => None,
             };
             if let Some((etched, value)) = exact {
-                let lits: Vec<i32> = (0..m.var.len())
-                    .filter(|&c| m.var[c] != 0 && self.puzzle.is_etched(c) == etched)
-                    .map(|c| m.var[c])
-                    .collect();
-                let cnt = Self::sat_ll_count(sat, &lits);
-                if value > cnt.len() {
-                    sat.solver.add_clause([]);
-                } else {
-                    if value > 0 {
-                        sat.solver.add_clause([cnt[value - 1]]);
-                    }
-                    if value < cnt.len() {
-                        sat.solver.add_clause([-cnt[value]]);
+                Self::sat_ll_exactly(sat, &m, value, |c| self.puzzle.is_etched(c) == etched);
+            }
+            match clue {
+                CellClue::Area { value, .. } => Self::sat_ll_exactly(sat, &m, *value, |_| true),
+                CellClue::Compass { compass, .. } => {
+                    use std::cmp::Ordering::{Greater, Less};
+                    let (r0, c0) = self.grid.cell_pos(cell);
+                    // (count, axis 0 rows / 1 columns, side of the clue).
+                    for (v, axis, side) in [
+                        (compass.n, 0, Less),
+                        (compass.s, 0, Greater),
+                        (compass.w, 1, Less),
+                        (compass.e, 1, Greater),
+                    ] {
+                        if let Some(v) = v {
+                            Self::sat_ll_exactly(sat, &m, v, |c| {
+                                let (r, col) = self.grid.cell_pos(c);
+                                let (x, x0) = if axis == 0 { (r, r0) } else { (col, c0) };
+                                x.cmp(&x0) == side
+                            });
+                        }
                     }
                 }
+                _ => {}
             }
             if let CellClue::Balloon { dir, .. } = clue {
                 for c in 0..m.var.len() {
