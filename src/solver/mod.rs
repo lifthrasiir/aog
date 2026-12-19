@@ -479,12 +479,28 @@ impl Solver {
             return 0;
         }
 
-        // Area bounds alone may fix the piece count (always for precision).
-        if self.prop.exact_piece_count.is_none() && self.eff_min_area >= 1 {
-            let fewest = self.total_cells.div_ceil(self.eff_max_area.max(1));
-            let most = self.total_cells / self.eff_min_area;
+        // Area bounds alone may fix the piece count (always for precision),
+        // and so may the bounds of the etched and pristine counts.
+        if self.prop.exact_piece_count.is_none() {
+            let etched = (0..self.grid.num_cells())
+                .filter(|&c| self.grid.cell_exists[c] && self.puzzle.is_etched(c))
+                .count();
+            let r = self.ll_counts;
+            let (mut fewest, mut most) = (1, self.total_cells);
+            for (have, (lo, hi)) in [
+                (self.total_cells, (self.eff_min_area, self.eff_max_area)),
+                (etched, r.etched),
+                (self.total_cells - etched, r.pristine),
+            ] {
+                if have > 0 {
+                    fewest = fewest.max(have.div_ceil(hi.max(1)));
+                }
+                if lo >= 1 {
+                    most = most.min(have / lo);
+                }
+            }
             if fewest == most {
-                tracing::info!(pieces = most, "piece count fixed by area bounds");
+                tracing::info!(pieces = most, "piece count fixed by count bounds");
                 self.prop.exact_piece_count = Some(most);
             }
         }

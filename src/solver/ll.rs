@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn ll_searches_keep_every_solution() {
-        let cases: [(&str, &[&[&str]]); 48] = [
+        let cases: [(&str, &[&[&str]]); 50] = [
             (
                 "maximum 2",
                 &[&["<!>", "_", "_"], &["_", "_", "_"], &["<->", "_", "<!>"]],
@@ -1162,6 +1162,15 @@ mod tests {
             (
                 "etched boxy\nsectioned 2",
                 &[&["_", "_", "1)"], &["_", "*_", "_"], &["_", "*2)", "*_"]],
+            ),
+            // The etched and pristine counts fix the number of pieces.
+            (
+                "etched precision 2",
+                &[&["*_", "_", "_"], &["_", "*_", "*_"], &["_", "*_", "_"]],
+            ),
+            (
+                "pristine precision 3",
+                &[&["*_", "_", "_"], &["_", "*_", "_"], &["_", "_", "*_"]],
             ),
         ];
         // Every solution survives the searches from states that pin part of
