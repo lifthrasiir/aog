@@ -67,6 +67,13 @@ impl Solver {
                 sat.solver.add_clause([cut, xi[a], -xi[b]]);
             }
         }
+        // Crossbridges join their cells into one piece.
+        for &(a, b) in &self.bridges {
+            for xi in &x {
+                sat.solver.add_clause([-xi[a], xi[b]]);
+                sat.solver.add_clause([xi[a], -xi[b]]);
+            }
+        }
         // Label 0 holds the first cell and `area` cells; label i > 0 first
         // appears (in reading order) after label i - 1 does.
         sat.solver.add_clause([x[0][cells[0]]]);
@@ -144,6 +151,12 @@ impl Solver {
                 sat.solver.add_clause([-p, x[0][o]]);
                 sat_rank_greater(sat, p, &rank[c], &rank[o]);
             }
+            for &o in &self.bridge_adj[c] {
+                let p = sat.new_var();
+                parent.push(p);
+                sat.solver.add_clause([-p, x[0][o]]);
+                sat_rank_greater(sat, p, &rank[c], &rank[o]);
+            }
             sat.solver.add_clause(parent);
         }
 
@@ -184,7 +197,7 @@ impl Solver {
     }
 
     /// Variables for the cells of the piece holding `seed`: the seed is in,
-    /// and the set is closed under uncut edges.
+    /// and the set is closed under uncut edges and crossbridges.
     fn sat_seed_set(&self, sat: &mut Sat, seed: usize) -> Vec<i32> {
         let n = self.grid.num_cells();
         let y: Vec<i32> = (0..n)
@@ -221,11 +234,16 @@ impl Solver {
             sat.solver.add_clause([-y[a], cut, y[b]]);
             sat.solver.add_clause([-y[b], cut, y[a]]);
         }
+        for &(a, b) in &self.bridges {
+            sat.solver.add_clause([-y[a], y[b]]);
+            sat.solver.add_clause([-y[b], y[a]]);
+        }
         y
     }
 
-    /// `y` is connected through uncut edges: every member but `root` has a
-    /// member neighbour across an uncut edge of lower rank as its parent.
+    /// `y` is connected through uncut edges and crossbridges: every member
+    /// but `root` has a member neighbour across an uncut edge or a
+    /// crossbridge of lower rank as its parent.
     fn sat_uncut_tree(&self, sat: &mut Sat, y: &[i32], root: usize, max_area: usize) {
         let n = self.grid.num_cells();
         let bits = (usize::BITS - max_area.leading_zeros()) as usize;
@@ -253,6 +271,12 @@ impl Solver {
                 parent.push(p);
                 sat.solver.add_clause([-p, y[o]]);
                 sat.solver.add_clause([-p, sat.lit(e, false)]);
+                sat_rank_greater(sat, p, &rank[c], &rank[o]);
+            }
+            for &o in &self.bridge_adj[c] {
+                let p = sat.new_var();
+                parent.push(p);
+                sat.solver.add_clause([-p, y[o]]);
                 sat_rank_greater(sat, p, &rank[c], &rank[o]);
             }
             sat.solver.add_clause(parent);
@@ -363,7 +387,8 @@ impl Solver {
 impl Solver {
     /// Parts of the region cut off by removing one or two cells, with fewer
     /// than `area` cells: (the removed cells next to the part, the part).
-    /// Cells connect across edges that are not Cut. Each part is listed once.
+    /// Cells connect across edges that are not Cut and across crossbridges.
+    /// Each part is listed once.
     fn small_sealed_parts(&self, area: usize) -> Vec<(Vec<usize>, Vec<usize>)> {
         let n = self.grid.num_cells();
         let mut adj = vec![Vec::new(); n];
@@ -376,6 +401,10 @@ impl Solver {
                 adj[a].push(b);
                 adj[b].push(a);
             }
+        }
+        for &(a, b) in &self.bridges {
+            adj[a].push(b);
+            adj[b].push(a);
         }
         let cells: Vec<usize> = (0..n).filter(|&c| self.grid.cell_exists[c]).collect();
         let mut seen_parts = std::collections::HashSet::new();

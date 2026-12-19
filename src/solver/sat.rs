@@ -74,6 +74,58 @@ impl Solver {
     /// to stop (see `halted`) nothing is recorded and false is returned;
     /// otherwise the solutions found are recorded and true is returned.
     pub(crate) fn solve_sat(&mut self) -> bool {
+        let (lo, hi) = (self.eff_min_area, self.eff_max_area);
+        let mut found = Vec::new();
+        let mut finished = true;
+        for area in self.sat_match_areas() {
+            if let Some(a) = area {
+                tracing::info!(area = a, "sat match: trying area");
+                (self.eff_min_area, self.eff_max_area) = (a, a);
+            }
+            let run = self.sat_run(2 - found.len());
+            (self.eff_min_area, self.eff_max_area) = (lo, hi);
+            match run {
+                Some(f) => found.extend(f),
+                None => {
+                    finished = false;
+                    break;
+                }
+            }
+            if found.len() >= 2 {
+                break;
+            }
+        }
+        if !finished {
+            return false;
+        }
+        for (pieces, cell_to_piece) in found {
+            let snap = self.snapshot();
+            self.set_edges_from_pieces(&pieces, &cell_to_piece);
+            self.save_solution(pieces);
+            self.restore(snap);
+        }
+        true
+    }
+
+    /// Under match without a fixed area, every piece area dividing the
+    /// region is solved on its own, so that the congruence encoding of
+    /// `sat_match_clauses` applies to each; otherwise a single unrestricted
+    /// run (`None`).
+    fn sat_match_areas(&self) -> Vec<Option<usize>> {
+        let (lo, hi) = (self.eff_min_area, self.eff_max_area.min(self.total_cells));
+        if self.sat_plain || !self.puzzle.rules.match_all || lo == hi || self.total_cells == 0 {
+            return vec![None];
+        }
+        (lo.max(1)..=hi)
+            .rev()
+            .filter(|&a| self.total_cells.is_multiple_of(a))
+            .map(Some)
+            .collect()
+    }
+
+    /// One SAT search for up to `need` solutions: `None` when stopped
+    /// before it could finish.
+    fn sat_run(&mut self, need: usize) -> Option<Vec<(Vec<Piece>, Vec<usize>)>> {
         let mut sat = self.build_sat();
         sat.solver.set_callbacks(Some(StopFlag(self.stop.clone())));
         // Debugging aid: with --solution-kill, AOG_SAT_FIX pins the known
@@ -187,7 +239,7 @@ impl Solver {
                 self.restore(snap);
                 if valid {
                     found.push((pieces, cell_to_piece));
-                    if found.len() >= 2 {
+                    if found.len() >= need {
                         break;
                     }
                 }
@@ -212,16 +264,7 @@ impl Solver {
             finished,
             "sat backend"
         );
-        if !finished {
-            return false;
-        }
-        for (pieces, cell_to_piece) in found {
-            let snap = self.snapshot();
-            self.set_edges_from_pieces(&pieces, &cell_to_piece);
-            self.save_solution(pieces);
-            self.restore(snap);
-        }
-        true
+        finished.then_some(found)
     }
 
     fn build_sat(&self) -> Sat {
@@ -266,11 +309,11 @@ impl Solver {
         // Anchor membership reasons over edges only.
         if !self.sat_plain && self.bridges.is_empty() {
             self.sat_anchor_clauses(&mut sat);
+        }
+        if !self.sat_plain {
             self.sat_match_clauses(&mut sat);
         }
-        if self.bridges.is_empty() {
-            self.sat_gemini_clauses(&mut sat);
-        }
+        self.sat_gemini_clauses(&mut sat);
         sat
     }
 
