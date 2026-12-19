@@ -492,6 +492,57 @@ impl Solver {
         }
     }
 
+    /// The etched (pristine) boxy rules, window by window: a section that
+    /// holds a cell and both its neighbours of a 2x2 window holds the whole
+    /// window, as it is a rectangle; so when a cell is Uncut to both, the
+    /// fourth cell is of the same kind and Uncut to them too.
+    pub(super) fn sat_ll_boxy_windows(&self, sat: &mut Sat) {
+        let g = &self.grid;
+        let rules = &self.puzzle.rules;
+        for (kind, er) in [(true, &rules.etched_rules), (false, &rules.pristine_rules)] {
+            if !er.boxy {
+                continue;
+            }
+            let of_kind = |r: usize, c: usize| {
+                let x = g.cell_id(r, c);
+                g.cell_exists[x] && self.puzzle.is_etched(x) == kind
+            };
+            for r in 0..g.rows.saturating_sub(1) {
+                for c in 0..g.cols.saturating_sub(1) {
+                    for (xr, xc) in [(r, c), (r, c + 1), (r + 1, c), (r + 1, c + 1)] {
+                        // A shares the row, B the column, D neither.
+                        let (ar, ac) = (xr, 2 * c + 1 - xc);
+                        let (br, bc) = (2 * r + 1 - xr, xc);
+                        let (dr, dc) = (br, ac);
+                        if !of_kind(xr, xc) || !of_kind(ar, ac) || !of_kind(br, bc) {
+                            continue;
+                        }
+                        let id = |r, c| g.cell_id(r, c);
+                        let edge = |a, b| g.edge_between(a, b).unwrap();
+                        let (xa, xb) = (edge(id(xr, xc), id(ar, ac)), edge(id(xr, xc), id(br, bc)));
+                        if sat.var[xa] == 0 || sat.var[xb] == 0 {
+                            continue;
+                        }
+                        let premise = [sat.lit(xa, true), sat.lit(xb, true)];
+                        if !of_kind(dr, dc) {
+                            sat.solver.add_clause(premise);
+                            continue;
+                        }
+                        for o in [id(ar, ac), id(br, bc)] {
+                            let e = edge(id(dr, dc), o);
+                            if sat.var[e] == 0 {
+                                sat.solver.add_clause(premise);
+                            } else {
+                                sat.solver
+                                    .add_clause([premise[0], premise[1], sat.lit(e, false)]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Members outside the clue's piece. For an island C of members
     /// (connected through Uncut edges and crossbridges) apart from the clue
     /// cell, some cell of C stays a member only if C reaches out: a

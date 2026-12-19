@@ -306,6 +306,7 @@ impl Solver {
         self.sat_palisade_clauses(&mut sat);
         self.sat_clue_table_clauses(&mut sat);
         self.sat_ll_clauses(&mut sat);
+        self.sat_ll_boxy_windows(&mut sat);
         // Anchor membership reasons over edges only.
         if !self.sat_plain && self.bridges.is_empty() {
             self.sat_anchor_clauses(&mut sat);

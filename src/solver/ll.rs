@@ -587,6 +587,10 @@ mod tests {
             "etched non-boxy\nmaximum 5",
             "pristine non-boxy\netched maximum 3",
             "etched precision 2\npristine precision 1",
+            "etched boxy",
+            "pristine boxy",
+            "etched boxy\nmaximum 4",
+            "pristine boxy\nminimum 4",
         ] {
             let input = format!("{rules}\n{g}");
             let mut s = make_solver(&input);
@@ -601,7 +605,12 @@ mod tests {
                    + . + . + . +\n\
                    | _ . _ . _ |\n\
                    +---+---+---+\n";
-        for rules in ["pristine non-boxy", "pristine boxy\nloopy"] {
+        for rules in [
+            "pristine non-boxy",
+            "pristine boxy\nloopy",
+            "pristine boxy",
+            "etched boxy\nmaximum 5",
+        ] {
             let input = format!("{rules}\n{top}");
             let mut s = make_solver(&input);
             s.only_sat = true;
