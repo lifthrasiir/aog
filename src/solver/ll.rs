@@ -530,11 +530,17 @@ mod tests {
     /// Solutions of `input` by brute force over the Unknown edges (at most
     /// 2, as `solve` counts them).
     fn brute_count(input: &str) -> usize {
-        let base = make_solver(input);
+        brute_solutions(input).len().min(2)
+    }
+
+    /// Every solution of `input` by brute force, as the states of all edges.
+    fn brute_solutions(input: &str) -> Vec<Vec<EdgeState>> {
+        // Without derived clues, so that it checks them too.
+        let base = crate::solver::test_helpers::make_solver_with(input, false);
         let unk: Vec<usize> = (0..base.grid.num_edges())
             .filter(|&e| base.edges[e] == EdgeState::Unknown)
             .collect();
-        let mut n = 0;
+        let mut found = Vec::new();
         for mask in 0u32..1 << unk.len() {
             let mut s = base.clone();
             for (i, &e) in unk.iter().enumerate() {
@@ -557,10 +563,10 @@ mod tests {
                 (s.edges[e] == EdgeState::Cut) == (of[a] != of[b])
             });
             if split && s.validate(&pieces) {
-                n += 1;
+                found.push(s.edges.clone());
             }
         }
-        n.min(2)
+        found
     }
 
     #[test]
@@ -885,6 +891,141 @@ mod tests {
             counts.push(n);
         }
         assert!(counts.contains(&0) && counts.contains(&1) && counts.contains(&2));
+    }
+
+    /// A grid of `rows` lines of cells (`*` marks an etched cell, `_` an
+    /// empty one, else a clue), with no edge decided.
+    fn ll_grid(rules: &str, lines: &[&[&str]]) -> String {
+        let cols = lines[0].len();
+        let border = format!("+{}\n", "-----+".repeat(cols));
+        let inner = format!("+{}\n", "  .  +".repeat(cols));
+        let mut g = format!("{rules}\n{border}");
+        for (r, line) in lines.iter().enumerate() {
+            g.push('|');
+            for (c, cell) in line.iter().enumerate() {
+                let (etched, body) = match cell.strip_prefix('*') {
+                    Some(b) => (true, b),
+                    None => (false, *cell),
+                };
+                let body = if etched {
+                    format!("%{body}%")
+                } else {
+                    body.to_string()
+                };
+                g.push_str(&format!("{body:^5}"));
+                g.push(if c + 1 < cols { '.' } else { '|' });
+            }
+            g.push('\n');
+            g.push_str(if r + 1 < lines.len() { &inner } else { &border });
+        }
+        g
+    }
+
+    #[test]
+    fn ll_searches_keep_every_solution() {
+        let cases: [(&str, &[&[&str]]); 15] = [
+            (
+                "maximum 3",
+                &[&["(", "*_", "_", "*_"], &["_", "_", ")", "*_"]],
+            ),
+            (
+                "minimum 2",
+                &[&["*_", "(", "_"], &["_", "*_", ")"], &["_", "*(", "_"]],
+            ),
+            (
+                "precision 3",
+                &[&["(", "_", "*_"], &["*_", "_", "*_"], &["_", "*_", ")"]],
+            ),
+            (
+                "etched precision 2",
+                &[
+                    &["()", "*_", "_", "*_"],
+                    &["*_", "_", "*_", "("],
+                    &["_", "*_", "()", "*_"],
+                ],
+            ),
+            (
+                "etched precision 1",
+                &[&["()", "*_", "_"], &["*_", "_", "*_"], &["_", "*_", ")"]],
+            ),
+            (
+                "pristine precision 1",
+                &[&["*2)", "*_", "_"], &["*_", "_", "*_"], &["_", "*_", "*_"]],
+            ),
+            (
+                "etched maximum 1\npristine maximum 2",
+                &[&["(", "*_", "_"], &["_", "_", "*_"], &["*_", "_", "_"]],
+            ),
+            (
+                "pristine minimum 2",
+                &[&["*(1", "*_", "_"], &["*_", "_", "*_"], &["_", "*_", "*_"]],
+            ),
+            (
+                "etched precision 1",
+                &[&["!^", "_", "*_"], &["*_", "_", "_"], &["_", "*_", "!v"]],
+            ),
+            (
+                "maximum 4",
+                &[&["!>", "_", "_"], &["_", "^", "_"], &["_", "_", "!<"]],
+            ),
+            (
+                "minimum 2",
+                &[&["<!>", "_", "_"], &["_", "_", "_"], &["_", "_", "<->"]],
+            ),
+            (
+                "maximum 4",
+                &[&["<#>", "_", "_"], &["_", "_", "_"], &["_", "_", "<#>"]],
+            ),
+            (
+                "minimum 2",
+                &[&["[A]", "_", "_"], &["_", "[B]", "_"], &["_", "_", "[A]"]],
+            ),
+            (
+                "etched precision 2",
+                &[&["*(", "*_", "_"], &["_", "_", "*_"], &["*_", "_", "*)"]],
+            ),
+            (
+                "etched minimum 1\npristine maximum 1",
+                &[&["*_", "_", "*_"], &["_", "*_", "_"], &["*_", "_", "*_"]],
+            ),
+        ];
+        // Every solution survives the searches from states that pin part of
+        // it (the counts alone stop at two).
+        let mut seed = 7u64;
+        let mut rnd = |m: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % m
+        };
+        let mut solved = 0;
+        for (rules, lines) in cases {
+            for extra in ["", "\nmaximum 3", "\nminimum 3", "\nprecision 4"] {
+                let rules = format!("{rules}{extra}");
+                let input = ll_grid(&rules, lines);
+                let sols = brute_solutions(&input);
+                let want = sols.len().min(2);
+                for native in [true, false] {
+                    let mut s = make_solver(&input);
+                    s.no_sat = native;
+                    s.only_sat = !native;
+                    assert_eq!(s.solve(), want, "native {native}\n{input}");
+                }
+                for sol in sols.iter().take(12) {
+                    let pin = 2 + rnd(6);
+                    let mut s = make_solver(&input);
+                    for e in 0..sol.len() {
+                        if s.edges[e] == EdgeState::Unknown && rnd(8) < pin {
+                            s.edges[e] = sol[e];
+                        }
+                    }
+                    s.no_sat = true;
+                    assert!(s.solve() >= 1, "pinned part of a solution\n{input}");
+                    solved += 1;
+                }
+            }
+        }
+        assert!(solved > 100, "{solved}");
     }
 
     #[test]

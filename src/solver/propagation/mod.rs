@@ -5,6 +5,7 @@ mod compass;
 mod delta_gemini;
 mod dual;
 mod gemini;
+pub(crate) mod ll;
 mod loop_closure;
 mod palisade;
 mod placements;
@@ -42,6 +43,11 @@ pub(crate) struct PropagationState {
     pub(crate) compass_clue_indices: Vec<usize>,
     /// Reusable buffer for component traversal.
     pub(crate) comp_buf: Vec<usize>,
+    /// `propagate_ll`: region of every cell, what each region holds, and
+    /// the sides of the glass each cell touches.
+    pub(crate) ll_region: Vec<usize>,
+    pub(crate) ll_region_load: Vec<ll::RegionLoad>,
+    pub(crate) ll_glass: Vec<u8>,
     /// Secondary reusable traversal buffer (ID mapping etc.).
     pub(crate) comp_buf2: Vec<usize>,
     /// Precomputed list of growing component indices (populated by build_components).
@@ -74,6 +80,9 @@ impl PropagationState {
             comp_rose: Vec::new(),
             compass_clue_indices: Vec::new(),
             comp_buf: vec![usize::MAX; nc],
+            ll_region: Vec::new(),
+            ll_region_load: Vec::new(),
+            ll_glass: Vec::new(),
             comp_buf2: Vec::new(),
             growing_list: Vec::new(),
             sealed_list: Vec::new(),
@@ -317,6 +326,11 @@ impl Solver {
         for e in 0..num_edges {
             if self.edges[e] != EdgeState::Unknown {
                 continue;
+            }
+            // A racing backend may have finished: stopping early only
+            // makes the round weaker.
+            if self.halted() {
+                return Ok(forced);
             }
 
             let skip_cut = implied[e] & CUT != 0;

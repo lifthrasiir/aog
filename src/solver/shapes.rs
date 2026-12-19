@@ -128,8 +128,21 @@ impl Solver {
                 }
             }
         }
-        self.eff_min_area = lo;
-        self.eff_max_area = hi;
+        // Every piece has etched + pristine cells (`ll_derive`).
+        let etched = (0..self.grid.num_cells())
+            .filter(|&c| self.grid.cell_exists[c] && self.puzzle.is_etched(c))
+            .count();
+        let counts = super::ll_derive::CountRanges::new(r, (lo, hi), etched, total - etched);
+        if counts.area != (lo, hi) {
+            tracing::info!(
+                lo = counts.area.0,
+                hi = counts.area.1,
+                "area bounds from etched/pristine counts"
+            );
+        }
+        self.ll_counts = counts;
+        self.eff_min_area = counts.area.0;
+        self.eff_max_area = counts.area.1;
     }
 
     /// When no shape bank is given, auto-populate based on constraints

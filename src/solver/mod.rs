@@ -6,6 +6,7 @@ mod hybrid;
 mod k_pieces;
 mod labeling;
 pub(crate) mod ll;
+mod ll_derive;
 mod match_anchor;
 mod match_coupled;
 mod match_solver;
@@ -124,11 +125,17 @@ pub struct Solver {
     pub(crate) sat_plain: bool,
     /// The SAT backend counts sections up front (`sat_section`).
     pub(crate) sat_count_sections: bool,
+    /// Native search alone (`AOG_NO_SAT`).
+    pub(crate) no_sat: bool,
+    /// Area, etched and pristine counts every piece must have.
+    pub(crate) ll_counts: ll_derive::CountRanges,
     /// The puzzle uses LL clues or rules (`Puzzle::uses_ll`): only the
     /// SAT backend understands them.
     pub(crate) ll: bool,
     /// Some piece is constrained by `piece_ll_ok`.
     pub(crate) has_ll_piece_rules: bool,
+    /// `propagate_ll` has something to check.
+    pub(crate) ll_prop: bool,
     /// Cell pairs joined by crossbridges, and the same per cell.
     pub(crate) bridges: Vec<(CellId, CellId)>,
     pub(crate) bridge_adj: Vec<Vec<CellId>>,
@@ -138,8 +145,31 @@ pub struct Solver {
 }
 
 impl Solver {
-    pub fn new(mut puzzle: Puzzle, grid: Grid) -> Self {
+    pub fn new(puzzle: Puzzle, grid: Grid) -> Self {
+        Self::new_with(puzzle, grid, true)
+    }
+
+    /// `derive`: add the area clues the LL clues imply (`ll_derive`); tests
+    /// that check the derivation build without it.
+    pub(crate) fn new_with(mut puzzle: Puzzle, grid: Grid, derive: bool) -> Self {
         let shapes_infeasible = !shapes::prefilter_disconnected_shapes(&mut puzzle);
+        let ll_counts = {
+            let total = grid.total_existing_cells();
+            let etched = (0..grid.num_cells())
+                .filter(|&c| grid.cell_exists[c] && puzzle.is_etched(c))
+                .count();
+            let r = &puzzle.rules;
+            let area = (r.minimum.unwrap_or(1), r.maximum.unwrap_or(total));
+            ll_derive::CountRanges::new(r, area, etched, total - etched)
+        };
+        let implied = if derive {
+            ll_derive::add_implied_areas(&mut puzzle, &ll_counts)
+        } else {
+            0
+        };
+        if implied > 0 {
+            tracing::info!(implied, "area clues implied by LL clues");
+        }
         let n = grid.num_edges();
         let nc = grid.num_cells();
 
@@ -275,6 +305,11 @@ impl Solver {
         let mut s = Self {
             ll,
             has_ll_piece_rules,
+            ll_prop: has_ll_piece_rules
+                || puzzle
+                    .cell_clues
+                    .iter()
+                    .any(|c| matches!(c, CellClue::Replica { .. })),
             bridges,
             bridge_adj,
             shapes_infeasible,
@@ -344,6 +379,8 @@ impl Solver {
             only_sat: Self::sat_only(),
             sat_plain: std::env::var("AOG_SAT").is_ok_and(|v| v == "plain"),
             sat_count_sections: true,
+            no_sat: std::env::var_os("AOG_NO_SAT").is_some(),
+            ll_counts,
             compass_bounds: Vec::new(),
         };
         s.compass_bounds = s
@@ -565,7 +602,7 @@ impl Solver {
         }
 
         // AOG_NO_SAT: without the SAT backend; AOG_SAT: with it alone.
-        if std::env::var_os("AOG_NO_SAT").is_some() {
+        if self.no_sat {
             if self.puzzle.rules.match_all {
                 self.solve_match();
             } else {
@@ -832,9 +869,14 @@ pub(crate) mod test_helpers {
     use crate::parser::Parser;
 
     pub fn make_solver(input: &str) -> Solver {
+        make_solver_with(input, true)
+    }
+
+    /// `make_solver`, with or without the implied area clues.
+    pub fn make_solver_with(input: &str, derive: bool) -> Solver {
         let mut p = Parser::new();
         p.parse(input.as_bytes()).unwrap();
-        let mut s = Solver::new(p.puzzle, p.grid);
+        let mut s = Solver::new_with(p.puzzle, p.grid, derive);
         for e in p.pre_cut_edges {
             s.mark_pre_cut(e);
         }

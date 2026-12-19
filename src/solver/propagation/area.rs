@@ -1542,8 +1542,9 @@ impl Solver {
         if !self.comps_fresh() {
             return Ok(true);
         }
+        let ll_progress = self.propagate_ll(num_comp)?;
         self.check_complement_feasibility(num_comp)?;
-        Ok(progress)
+        Ok(progress || ll_progress)
     }
 
     /// Complement feasibility check: after removing sealed component cells,
