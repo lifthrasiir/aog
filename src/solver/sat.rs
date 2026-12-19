@@ -146,8 +146,12 @@ impl Solver {
                 .map(|e| sat.var[e] != 0 && sat.solver.value(sat.var[e]) == Some(true))
                 .collect();
             let parts = self.sat_parts(&cut);
-            let mut added = self.sat_anchor_consistency(&mut sat, &parts)
-                + self.sat_ll_consistency(&mut sat, &cut);
+            // Each check reads the model, which a clause added before it
+            // would invalidate: go on only while nothing was added.
+            let mut added = self.sat_anchor_consistency(&mut sat, &parts);
+            if added == 0 {
+                added = self.sat_ll_consistency(&mut sat, &cut);
+            }
             let mut kind = 4;
             if added == 0 {
                 added = self.sat_consistency(&mut sat, &cut, &parts);
