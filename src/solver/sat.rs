@@ -313,6 +313,11 @@ impl Solver {
         if !self.sat_plain {
             self.sat_match_clauses(&mut sat);
         }
+        // Heavy, and slower than lazy clauses on easy puzzles: racing twins
+        // run with and without it.
+        if self.sat_count_sections {
+            self.sat_section_count_clauses(&mut sat);
+        }
         self.sat_gemini_clauses(&mut sat);
         sat
     }
@@ -1597,7 +1602,9 @@ impl Solver {
             }
         }
         let chosen: Vec<usize> = match rules.sectioned {
-            Some(k) if sections.len() > k => order[..=k].to_vec(),
+            Some(k) if sections.len() > k => {
+                return Some(self.sat_sections_apart(sat, cut, &sections, &section_of, k + 1, of))
+            }
             _ if rules.submatch => {
                 let first = self.submatch_key(&sections[0]);
                 let j = *order[1..]
@@ -1641,6 +1648,101 @@ impl Solver {
         clause.sort_unstable();
         clause.dedup();
         Some(clause)
+    }
+
+    /// Against a piece with more than `want - 1` sections: `want` of them,
+    /// grown from the smallest by adding the smallest section linked to
+    /// those chosen (by an uncut edge or a crossbridge between cells of
+    /// different kinds), stay distinct sections of one piece while those
+    /// links stay uncut, the spanning trees of the chosen sections uncut,
+    /// and the edges from them to cells of their own kind outside them Cut.
+    fn sat_sections_apart(
+        &self,
+        sat: &Sat,
+        cut: &[bool],
+        sections: &[Vec<CellId>],
+        section_of: &[usize],
+        want: usize,
+        of: &[usize],
+    ) -> Vec<i32> {
+        let p = of[sections[0][0]];
+        let mut chosen = vec![false; sections.len()];
+        let start = (0..sections.len())
+            .min_by_key(|&i| sections[i].len())
+            .unwrap();
+        chosen[start] = true;
+        let mut clause = Vec::new();
+        for _ in 1..want {
+            // Smallest section linked to the chosen ones, by its link.
+            let mut best: Option<(usize, usize, Option<EdgeId>)> = None;
+            for (i, s) in sections.iter().enumerate() {
+                if !chosen[i] {
+                    continue;
+                }
+                for &c in s {
+                    let mut next: Vec<(CellId, Option<EdgeId>)> =
+                        self.bridge_adj[c].iter().map(|&o| (o, None)).collect();
+                    for e in self.grid.cell_edges(c).into_iter().flatten() {
+                        if sat.var[e] != 0 && !cut[e] {
+                            let (a, b) = self.grid.edge_cells(e);
+                            next.push((if a == c { b } else { a }, Some(e)));
+                        }
+                    }
+                    for (o, e) in next {
+                        if of[o] != p || chosen[section_of[o]] {
+                            continue;
+                        }
+                        let key = (sections[section_of[o]].len(), e.is_some() as usize);
+                        if best
+                            .is_none_or(|(j, _, f)| key < (sections[j].len(), f.is_some() as usize))
+                        {
+                            best = Some((section_of[o], c, e));
+                        }
+                    }
+                }
+            }
+            let (j, _, e) = best.expect("a piece's sections are linked");
+            chosen[j] = true;
+            if let Some(e) = e {
+                clause.push(sat.lit(e, true));
+            }
+        }
+        let mut seen = vec![false; self.grid.num_cells()];
+        for (i, s) in sections.iter().enumerate() {
+            if !chosen[i] {
+                continue;
+            }
+            let etched = self.puzzle.is_etched(s[0]);
+            seen[s[0]] = true;
+            let mut stack = vec![s[0]];
+            while let Some(c) = stack.pop() {
+                for &o in &self.bridge_adj[c] {
+                    if section_of[o] == i && !seen[o] {
+                        seen[o] = true;
+                        stack.push(o);
+                    }
+                }
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    if sat.var[e] == 0 {
+                        continue;
+                    }
+                    let (a, b) = self.grid.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    if of[o] == p && section_of[o] == i {
+                        if !cut[e] && !seen[o] {
+                            seen[o] = true;
+                            stack.push(o);
+                            clause.push(sat.lit(e, true));
+                        }
+                    } else if self.puzzle.is_etched(o) == etched {
+                        clause.push(sat.lit(e, false));
+                    }
+                }
+            }
+        }
+        clause.sort_unstable();
+        clause.dedup();
+        clause
     }
 
     fn sat_piece_shape_ok(&self, cells: &[CellId]) -> bool {

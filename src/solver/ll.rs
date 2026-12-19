@@ -668,6 +668,82 @@ mod tests {
     }
 
     #[test]
+    fn sat_section_counts_keep_every_solution() {
+        // Etched cells by row-major index on a 3x3 grid.
+        let masks: [&[usize]; 6] = [
+            &[4],
+            &[0, 8],
+            &[1, 3, 5, 7],
+            &[0, 2, 4, 6, 8],
+            &[3, 4, 5],
+            &[0, 4, 5],
+        ];
+        let mut counts = Vec::new();
+        for etched in masks {
+            for k in 1..=4 {
+                let c = |i: usize| if etched.contains(&i) { "%_%" } else { " _ " };
+                let input = format!(
+                    "sectioned {k}\n\
+                     +---+---+---+\n\
+                     |{}.{}.{}|\n\
+                     + . + . + . +\n\
+                     |{}.{}.{}|\n\
+                     + . + . + . +\n\
+                     |{}.{}.{}|\n\
+                     +---+---+---+\n",
+                    c(0),
+                    c(1),
+                    c(2),
+                    c(3),
+                    c(4),
+                    c(5),
+                    c(6),
+                    c(7),
+                    c(8)
+                );
+                let mut s = make_solver(&input);
+                s.only_sat = true;
+                let n = s.solve();
+                assert_eq!(n, brute_count(&input), "sectioned {k} {etched:?}");
+                counts.push(n);
+            }
+        }
+        // Through crossbridges, etched cells by bit in reading order.
+        for mask in [7u32, 42, 77, 91, 126, 147, 182] {
+            let c = |i: usize| if mask >> i & 1 == 1 { "%_%" } else { " _ " };
+            let input = format!(
+                "sectioned 2\n\
+                 +---+---+---+---+\n\
+                 |{}|{}.{}.{}|\n\
+                 +---X---+ . + . +\n\
+                 |{}|{}|{}.{}|\n\
+                 + . +---/---+ . +\n\
+                 |{}.{}|{}.{}|\n\
+                 +---+---+---+---+\n",
+                c(0),
+                c(1),
+                c(2),
+                c(3),
+                c(4),
+                c(5),
+                c(6),
+                c(7),
+                c(8),
+                c(9),
+                c(10),
+                c(11)
+            );
+            let mut s = make_solver(&input);
+            s.only_sat = true;
+            let n = s.solve();
+            assert_eq!(n, brute_count(&input), "bridged {mask}");
+            counts.push(n);
+        }
+        // Not all trivial.
+        assert!(counts.contains(&0) && counts.contains(&1) && counts.contains(&2));
+    }
+
+    #[test]
     fn sat_anchors_keep_every_solution() {
         for (rules, a, b) in [
             ("minimum 2", "^", "v"),

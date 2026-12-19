@@ -17,6 +17,7 @@ mod sat;
 mod sat_anchor;
 mod sat_ll;
 mod sat_match;
+mod sat_section;
 pub(crate) mod shapes;
 mod two_piece;
 mod validation;
@@ -120,6 +121,8 @@ pub struct Solver {
     /// SAT backend without anchor membership (`sat_anchor`): sometimes far
     /// faster, sometimes far slower. Default: `AOG_SAT=plain`.
     pub(crate) sat_plain: bool,
+    /// The SAT backend counts sections up front (`sat_section`).
+    pub(crate) sat_count_sections: bool,
     /// The puzzle uses LL clues or rules (`Puzzle::uses_ll`): only the
     /// SAT backend understands them.
     pub(crate) ll: bool,
@@ -339,6 +342,7 @@ impl Solver {
             stop: None,
             only_sat: Self::sat_only(),
             sat_plain: std::env::var("AOG_SAT").is_ok_and(|v| v == "plain"),
+            sat_count_sections: true,
             compass_bounds: Vec::new(),
         };
         s.compass_bounds = s
@@ -472,7 +476,11 @@ impl Solver {
                 meticulous = self.puzzle.rules.meticulous,
                 "SAT backend only"
             );
-            self.solve_sat();
+            if self.only_sat || self.puzzle.rules.sectioned.is_none() {
+                self.solve_sat();
+            } else {
+                self.solve_racing_sat(&[(false, false), (false, true)], false);
+            }
             progress::Progress::clear_line();
             if self.solution_count >= 1 {
                 self.report_solution(1, &self.first_edges, &self.first_pieces);
@@ -564,8 +572,10 @@ impl Solver {
             }
         } else if self.only_sat {
             self.solve_sat();
+        } else if self.puzzle.rules.sectioned.is_some() {
+            self.solve_racing_sat(&[(false, false), (true, false), (false, true)], true);
         } else {
-            self.solve_racing_sat();
+            self.solve_racing_sat(&[(false, false), (true, false)], true);
         }
 
         // Clear the progress line
@@ -580,9 +590,10 @@ impl Solver {
         self.solution_count
     }
 
-    /// Run both SAT encodings in threads next to the other methods; whichever
-    /// finishes first stops the others, and its solutions are kept.
-    fn solve_racing_sat(&mut self) {
+    /// Run SAT encodings, given as (plain, counting sections), in threads
+    /// next to the other methods (when `main`); whichever finishes first
+    /// stops the others, and its solutions are kept.
+    fn solve_racing_sat(&mut self, configs: &[(bool, bool)], main: bool) {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
         const NONE: usize = usize::MAX;
@@ -590,12 +601,13 @@ impl Solver {
         let stop_sat = Arc::new(AtomicBool::new(false));
         // Index of the first SAT encoding to finish.
         let winner = Arc::new(AtomicUsize::new(NONE));
-        let handles: Vec<_> = [false, true]
-            .into_iter()
+        let handles: Vec<_> = configs
+            .iter()
             .enumerate()
-            .map(|(i, plain)| {
+            .map(|(i, &(plain, count))| {
                 let mut twin = self.clone();
                 twin.sat_plain = plain;
+                twin.sat_count_sections = count;
                 twin.stop = Some(stop_sat.clone());
                 let (stop_main, stop_sat, winner) =
                     (stop_main.clone(), stop_sat.clone(), winner.clone());
@@ -612,14 +624,17 @@ impl Solver {
                 })
             })
             .collect();
-        self.stop = Some(stop_main);
-        if self.puzzle.rules.match_all {
-            self.solve_match();
-        } else {
-            self.solve_normal();
+        // Without a search of its own, wait for the first twin to finish.
+        if main {
+            let outer = self.stop.replace(stop_main);
+            if self.puzzle.rules.match_all {
+                self.solve_match();
+            } else {
+                self.solve_normal();
+            }
+            self.stop = outer;
+            stop_sat.store(true, Ordering::Relaxed);
         }
-        self.stop = None;
-        stop_sat.store(true, Ordering::Relaxed);
         let twins: Vec<Solver> = handles
             .into_iter()
             .map(|h| h.join().expect("SAT thread panicked"))

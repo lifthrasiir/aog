@@ -469,7 +469,7 @@ impl Solver {
 /// `p` implies that the binary number `hi` is greater than `lo`, compared
 /// from the lowest bit up: the auxiliary at bit b says the bits up to b
 /// compare greater.
-fn sat_rank_greater(sat: &mut Sat, p: i32, hi: &[i32], lo: &[i32]) {
+pub(super) fn sat_rank_greater(sat: &mut Sat, p: i32, hi: &[i32], lo: &[i32]) {
     let bits = hi.len();
     let mut prev = 0;
     for t in 0..bits {
