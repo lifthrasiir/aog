@@ -798,6 +798,51 @@ mod tests {
     }
 
     #[test]
+    fn sat_meticulous_congruence_keeps_every_solution() {
+        // Etched cells by row-major index on a 3x4 grid.
+        let mut counts = Vec::new();
+        for etched in [[0usize, 11].as_slice(), &[1, 6], &[0, 5, 10]] {
+            for (rules, g) in [
+                ("match\nmeticulous", "."),
+                ("match\nmeticulous\nprecision 4", "."),
+                ("meticulous\nprecision 3", "g"),
+                ("meticulous\nmaximum 4", "g"),
+            ] {
+                let c = |i: usize| if etched.contains(&i) { "%_%" } else { " _ " };
+                let input = format!(
+                    "{rules}\n\
+                     +---+---+---+---+\n\
+                     |{}.{}.{}.{}|\n\
+                     + . + . + . + . +\n\
+                     |{}.{}{g}{}.{}|\n\
+                     + . + . + . + . +\n\
+                     |{}.{}.{}.{}|\n\
+                     +---+---+---+---+\n",
+                    c(0),
+                    c(1),
+                    c(2),
+                    c(3),
+                    c(4),
+                    c(5),
+                    c(6),
+                    c(7),
+                    c(8),
+                    c(9),
+                    c(10),
+                    c(11)
+                );
+                let mut s = make_solver(&input);
+                s.only_sat = true;
+                let n = s.solve();
+                assert_eq!(n, brute_count(&input), "{rules:?} {etched:?}");
+                counts.push(n);
+            }
+        }
+        // Not all trivial.
+        assert!(counts.contains(&0) && counts.contains(&1) && counts.contains(&2));
+    }
+
+    #[test]
     fn sat_anchors_keep_every_solution() {
         for (rules, a, b) in [
             ("minimum 2", "^", "v"),

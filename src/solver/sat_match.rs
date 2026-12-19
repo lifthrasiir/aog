@@ -35,7 +35,14 @@ impl Solver {
             return;
         }
         let k = self.total_cells / area;
-        if !(2..=MAX_LABELS).contains(&k) {
+        if k == 1 {
+            // One piece: nothing is cut.
+            for &e in &sat.real.clone() {
+                sat.solver.add_clause([sat.lit(e, false)]);
+            }
+            return;
+        }
+        if k > MAX_LABELS {
             return;
         }
         let n = self.grid.num_cells();
@@ -315,10 +322,24 @@ impl Solver {
         let p: Vec<i32> = (0..l * l)
             .map(|u| exists((u / l) as isize, (u % l) as isize).map_or(f, |c| template[c]))
             .collect();
+        // Under meticulous, its etched cells as well: images map them onto
+        // etched cells.
+        let meticulous = self.puzzle.rules.meticulous;
+        let pe: Vec<i32> = if meticulous {
+            (0..l * l)
+                .map(|u| match exists((u / l) as isize, (u % l) as isize) {
+                    Some(c) if self.puzzle.is_etched(c) => template[c],
+                    _ => f,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let shifts: Vec<isize> = (-(li - 1)..li).collect();
         for xi in targets.iter().copied() {
             // Orientation: q[O(u)] = p[u].
             let q: Vec<i32> = (0..l * l).map(|_| sat.new_var()).collect();
+            let qe: Vec<i32> = (0..pe.len()).map(|_| sat.new_var()).collect();
             let sel_o = one_hot(sat, 8);
             for (o, &s) in sel_o.iter().enumerate() {
                 for u in 0..l * l {
@@ -326,10 +347,19 @@ impl Solver {
                     let v = r as usize * l + c as usize;
                     sat.solver.add_clause([-s, -q[v], p[u]]);
                     sat.solver.add_clause([-s, q[v], -p[u]]);
+                    if meticulous {
+                        sat.solver.add_clause([-s, -qe[v], pe[u]]);
+                        sat.solver.add_clause([-s, qe[v], -pe[u]]);
+                    }
                 }
             }
             // Row shift: rs[(a, b)] = q[(a - dy, b)] for a < rows.
             let rs: Vec<i32> = (0..rows * l).map(|_| sat.new_var()).collect();
+            let rse: Vec<i32> = if meticulous {
+                (0..rows * l).map(|_| sat.new_var()).collect()
+            } else {
+                Vec::new()
+            };
             let sel_dy = one_hot(sat, shifts.len());
             for (&dy, &s) in shifts.iter().zip(&sel_dy) {
                 for a in 0..rows as isize {
@@ -340,6 +370,11 @@ impl Solver {
                             let v = q[src as usize * l + b];
                             sat.solver.add_clause([-s, -w, v]);
                             sat.solver.add_clause([-s, w, -v]);
+                            if meticulous {
+                                let (we, ve) = (rse[a as usize * l + b], qe[src as usize * l + b]);
+                                sat.solver.add_clause([-s, -we, ve]);
+                                sat.solver.add_clause([-s, we, -ve]);
+                            }
                         } else {
                             sat.solver.add_clause([-s, -w]);
                         }
@@ -365,6 +400,15 @@ impl Solver {
                                 let v = rs[a as usize * l + src as usize];
                                 sat.solver.add_clause([-s, -xi[c], v]);
                                 sat.solver.add_clause([-s, xi[c], -v]);
+                                if meticulous {
+                                    // Etched exactly where the template is.
+                                    let ve = rse[a as usize * l + src as usize];
+                                    if self.puzzle.is_etched(c) {
+                                        sat.solver.add_clause([-s, -v, ve]);
+                                    } else {
+                                        sat.solver.add_clause([-s, -ve]);
+                                    }
+                                }
                             } else {
                                 sat.solver.add_clause([-s, -xi[c]]);
                             }
