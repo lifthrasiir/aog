@@ -16,8 +16,8 @@ pub(crate) struct CountRanges {
 }
 
 impl CountRanges {
-    /// Tighten `area` (from the area rules) with the etched/pristine rules
-    /// and the numbers of etched and pristine cells there are.
+    /// Tighten `area` (from the area rules) with the etched/pristine rules,
+    /// sectioned and the numbers of etched and pristine cells there are.
     pub(crate) fn new(
         rules: &GlobalRules,
         area: (usize, usize),
@@ -35,6 +35,12 @@ impl CountRanges {
             etched: range(&rules.etched_rules, etched),
             pristine: range(&rules.pristine_rules, pristine),
         };
+        // Two sections or more: both kinds, and a cell per section.
+        if let Some(n) = rules.sectioned.filter(|&n| n >= 2) {
+            r.etched.0 = r.etched.0.max(1);
+            r.pristine.0 = r.pristine.0.max(1);
+            r.area.0 = r.area.0.max(n);
+        }
         loop {
             let old = r;
             r.area.0 = r.area.0.max(r.etched.0 + r.pristine.0);

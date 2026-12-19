@@ -25,6 +25,9 @@ pub(crate) struct RegionLoad {
     cols: (usize, usize),
     /// Sides of the glass (bit per `Direction`) some cell touches.
     touches: u8,
+    /// Cells with a neighbour of the other kind across an edge that is not
+    /// Cut: every section of a piece of both kinds holds one.
+    mixed: usize,
 }
 
 /// What a component holds and what its piece allows, for merges.
@@ -134,6 +137,7 @@ impl Solver {
                 rows: (usize::MAX, 0),
                 cols: (usize::MAX, 0),
                 touches: 0,
+                mixed: 0,
             };
             region[s] = id;
             stack.clear();
@@ -154,17 +158,23 @@ impl Solver {
                         stack.push(o);
                     }
                 }
+                let mut mixed = false;
                 for e in self.grid.cell_edges(c).into_iter().flatten() {
                     if self.edges[e] == EdgeState::Cut {
                         continue;
                     }
                     let (a, b) = self.grid.edge_cells(e);
                     let o = if a == c { b } else { a };
-                    if self.grid.cell_exists[o] && region[o] == usize::MAX {
+                    if !self.grid.cell_exists[o] {
+                        continue;
+                    }
+                    mixed |= self.puzzle.is_etched(o) != self.puzzle.is_etched(c);
+                    if region[o] == usize::MAX {
                         region[o] = id;
                         stack.push(o);
                     }
                 }
+                acc.mixed += usize::from(mixed);
             }
             region_load.push(acc);
         }
@@ -182,10 +192,12 @@ impl Solver {
         region_load: &[RegionLoad],
     ) -> Result<bool, ()> {
         let counts = self.ll_counts;
+        let mut cut = Vec::new();
+        let mut uncut = Vec::new();
         // A region holds whole pieces: some number k of them must fit its
         // etched, pristine and cell counts at once, that is k * lo <= v <=
         // k * hi for each.
-        for rl in region_load {
+        for (id, rl) in region_load.iter().enumerate() {
             let (mut klo, mut khi) = (1, usize::MAX);
             for (v, (lo, hi)) in [
                 (rl.etched, counts.etched),
@@ -203,8 +215,24 @@ impl Solver {
                     khi = khi.min(k);
                 }
             }
+            if region_load.len() == 1 {
+                if let Some(k) = self.prop.exact_piece_count {
+                    klo = klo.max(k);
+                }
+            }
             if klo > khi {
                 return Err(());
+            }
+            // Sectioned n >= 2 (both kinds in every piece): n sections a
+            // piece, each with a cell of its own counted in `mixed`.
+            // Crossbridges join sections otherwise.
+            if let Some(n) = self.puzzle.rules.sectioned.filter(|&n| n >= 2) {
+                if self.bridges.is_empty() && klo * n > rl.mixed {
+                    return Err(());
+                }
+                if self.bridges.is_empty() && klo * n == rl.mixed {
+                    self.ll_tight_sections(id, region, &mut cut, &mut uncut)?;
+                }
             }
         }
 
@@ -345,8 +373,6 @@ impl Solver {
         }
 
         // Sections of growing components.
-        let mut cut = Vec::new();
-        let mut uncut = Vec::new();
         let rules = &self.puzzle.rules;
         let section_rules = rules.submatch
             || rules.sectioned.is_some()
@@ -411,6 +437,54 @@ impl Solver {
             tracing::debug!(cut = cut.len(), uncut = uncut.len(), "ll forced");
         }
         Ok(!cut.is_empty() || !uncut.is_empty())
+    }
+
+    /// Region `id` has as many sections as cells counted in `mixed`, so
+    /// each such cell lies in a section of its own and does border the
+    /// other kind in its piece: one with a single neighbour of the other
+    /// kind across an edge that is not Cut keeps that edge, and two such
+    /// cells of one kind are cut apart.
+    fn ll_tight_sections(
+        &self,
+        id: usize,
+        region: &[usize],
+        cut: &mut Vec<EdgeId>,
+        uncut: &mut Vec<EdgeId>,
+    ) -> Result<(), ()> {
+        let etched = |c: CellId| self.puzzle.is_etched(c);
+        let open_nbrs = |c: CellId| {
+            self.grid
+                .cell_edges(c)
+                .into_iter()
+                .flatten()
+                .filter(move |&e| self.edges[e] != EdgeState::Cut)
+                .filter_map(move |e| {
+                    let (a, b) = self.grid.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    self.grid.cell_exists[o].then_some((e, o))
+                })
+        };
+        let mixed = |c: CellId| open_nbrs(c).any(|(_, o)| etched(o) != etched(c));
+        for c in 0..region.len() {
+            if region[c] != id || !self.grid.cell_exists[c] || !mixed(c) {
+                continue;
+            }
+            let mut other = open_nbrs(c).filter(|&(_, o)| etched(o) != etched(c));
+            if let (Some((e, _)), None) = (other.next(), other.next()) {
+                if self.edges[e] == EdgeState::Unknown {
+                    uncut.push(e);
+                }
+            }
+            for (e, o) in open_nbrs(c) {
+                if o > c && etched(o) == etched(c) && mixed(o) {
+                    if self.edges[e] == EdgeState::Uncut {
+                        return Err(());
+                    }
+                    cut.push(e);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Section bounds of growing component `ci` (see the module
