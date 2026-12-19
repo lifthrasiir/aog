@@ -312,6 +312,7 @@ impl Solver {
         }
         if !self.sat_plain {
             self.sat_match_clauses(&mut sat);
+            self.sat_placement_clauses(&mut sat);
         }
         // Heavy, and slower than lazy clauses on easy puzzles: racing twins
         // run with and without it.

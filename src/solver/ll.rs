@@ -843,6 +843,51 @@ mod tests {
     }
 
     #[test]
+    fn sat_mismatch_placements_keep_every_solution() {
+        let grid = |rows: usize, cols: usize, etched: &[usize]| {
+            let line = format!("+{}\n", "---+".repeat(cols));
+            let inner = format!("+{}\n", " . +".repeat(cols));
+            let mut g = line.clone();
+            for r in 0..rows {
+                g.push('|');
+                for c in 0..cols {
+                    g.push_str(if etched.contains(&(r * cols + c)) {
+                        "%_%"
+                    } else {
+                        " _ "
+                    });
+                    g.push(if c + 1 < cols { '.' } else { '|' });
+                }
+                g.push('\n');
+                g.push_str(if r + 1 < rows { &inner } else { &line });
+            }
+            g
+        };
+        let mut counts = Vec::new();
+        for (rows, cols, rules, etched) in [
+            (2, 4, "mismatch\nmeticulous\nprecision 4", [0].as_slice()),
+            (2, 4, "mismatch\nmeticulous\nprecision 4", &[0, 1]),
+            (2, 4, "mismatch\nmeticulous\nprecision 4", &[0, 7]),
+            (2, 3, "mismatch\nmeticulous\nprecision 2", &[0, 1, 2]),
+            (2, 3, "mismatch\nmeticulous\nprecision 2", &[0, 4, 5]),
+            (2, 3, "mismatch\nmeticulous\nprecision 2", &[1, 3, 5]),
+            (2, 3, "mismatch\nprecision 3", &[]),
+            (3, 3, "mismatch\nmeticulous\nprecision 3", &[0, 4]),
+            (3, 3, "mismatch\nmeticulous\nprecision 3", &[1, 2, 8]),
+            (3, 3, "mismatch\nmeticulous\nprecision 3", &[3, 4, 5]),
+            (3, 3, "mismatch\nprecision 3", &[4]),
+        ] {
+            let input = format!("{rules}\n{}", grid(rows, cols, etched));
+            let mut s = make_solver(&input);
+            s.only_sat = true;
+            let n = s.solve();
+            assert_eq!(n, brute_count(&input), "{rules:?} {etched:?}");
+            counts.push(n);
+        }
+        assert!(counts.contains(&0) && counts.contains(&1) && counts.contains(&2));
+    }
+
+    #[test]
     fn sat_anchors_keep_every_solution() {
         for (rules, a, b) in [
             ("minimum 2", "^", "v"),
