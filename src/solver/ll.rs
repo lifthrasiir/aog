@@ -668,6 +668,31 @@ mod tests {
     }
 
     #[test]
+    fn sat_anchors_keep_every_solution() {
+        for (rules, a, b) in [
+            ("minimum 2", "^", "v"),
+            ("minimum 2", ">", "<"),
+            ("precision 3", "v", "^"),
+            ("maximum 2", "<", ">"),
+            ("maximum 4", "v", ">"),
+        ] {
+            let input = format!(
+                "{rules}\n\
+                 +---+---+---+\n\
+                 | _ . _ . _ |\n\
+                 + . + . + . +\n\
+                 | _ . {a} . _ |\n\
+                 + . + . + . +\n\
+                 | _ . _ . {b} |\n\
+                 +---+---+---+\n"
+            );
+            let mut s = make_solver(&input);
+            s.only_sat = true;
+            assert_eq!(s.solve(), brute_count(&input), "{rules} {a} {b}");
+        }
+    }
+
+    #[test]
     fn meticulous_compares_etching() {
         // Two dominoes, one half etched.
         let g = "+---+---+---+---+\n|%_%. _ | _ . _ |\n+---+---+---+---+\n";

@@ -281,6 +281,7 @@ impl Solver {
         for clue in &self.puzzle.cell_clues {
             let (cell, kind, dir): (CellId, Option<BalanceKind>, Option<Direction>) = match clue {
                 CellClue::Balance { cell, kind } => (*cell, Some(*kind), None),
+                CellClue::Anchor { cell, dir } => (*cell, None, Some(*dir)),
                 CellClue::AreaAffinity { cell, .. }
                 | CellClue::Calipers { cell, .. }
                 | CellClue::PolyAffinity { cell, .. }
