@@ -41,6 +41,45 @@ struct Load {
     touches: u8,
     /// Replica letter (`u8::MAX`: none).
     replica: u8,
+    /// Calipers kinds (bit per `CalipersKind`), bounding box (first and
+    /// last row and column), the most cells the piece may have, and the
+    /// height and width of the region.
+    calipers: u8,
+    rows: (usize, usize),
+    cols: (usize, usize),
+    area_max: usize,
+    region: (usize, usize),
+}
+
+fn calipers_bit(k: CalipersKind) -> u8 {
+    match k {
+        CalipersKind::Tall => 1,
+        CalipersKind::Wide => 2,
+        CalipersKind::Square => 4,
+    }
+}
+
+/// Whether a piece of calipers kinds `bits` can have a bounding box holding
+/// an `h` x `w` one, within a region `rh` x `rw` and `area_max` cells: a
+/// connected set spanning an H x W box has H + W - 1 cells or more.
+fn calipers_fit(bits: u8, h: usize, w: usize, (rh, rw): (usize, usize), area_max: usize) -> bool {
+    match bits {
+        0 => true,
+        1 => {
+            let hh = h.max(w + 1);
+            hh <= rh && hh + w - 1 <= area_max
+        }
+        2 => {
+            let ww = w.max(h + 1);
+            ww <= rw && h + ww - 1 <= area_max
+        }
+        4 => {
+            let s = h.max(w);
+            s <= rh.min(rw) && 2 * s - 1 <= area_max
+        }
+        // The kinds exclude each other.
+        _ => false,
+    }
 }
 
 const DIRS: [Direction; 4] = [
@@ -187,6 +226,11 @@ impl Solver {
                 balloons: 0,
                 touches: 0,
                 replica: u8::MAX,
+                calipers: 0,
+                rows: (usize::MAX, 0),
+                cols: (usize::MAX, 0),
+                area_max: usize::MAX,
+                region: (0, 0),
             };
             for &c in cells {
                 if self.puzzle.is_etched(c) {
@@ -269,17 +313,7 @@ impl Solver {
                             }
                         }
                         CellClue::Balloon { dir, .. } => ld.balloons |= dir_bit(*dir),
-                        CellClue::Calipers { kind, .. } => {
-                            let (h, w) = self.bbox_dims(cells);
-                            let ok = match kind {
-                                CalipersKind::Tall => rh > w,
-                                CalipersKind::Wide => rw > h,
-                                CalipersKind::Square => h.max(w) <= rh.min(rw),
-                            };
-                            if !ok {
-                                return Err(());
-                            }
-                        }
+                        CellClue::Calipers { kind, .. } => ld.calipers |= calipers_bit(*kind),
                         CellClue::Replica { letter, .. } => {
                             if ld.replica != u8::MAX && ld.replica != *letter {
                                 return Err(());
@@ -290,9 +324,20 @@ impl Solver {
                     }
                 }
             }
+            for &c in cells {
+                let (r, col) = self.grid.cell_pos(c);
+                ld.rows = (ld.rows.0.min(r), ld.rows.1.max(r));
+                ld.cols = (ld.cols.0.min(col), ld.cols.1.max(col));
+            }
+            ld.area_max = self.prop.curr_max_area[ci]
+                .min(self.eff_max_area)
+                .min(ld.etched_max + ld.pristine_max);
+            ld.region = (rh, rw);
+            let (h, w) = (ld.rows.1 - ld.rows.0 + 1, ld.cols.1 - ld.cols.0 + 1);
             if ld.etched > ld.etched_max
                 || ld.pristine > ld.pristine_max
                 || ld.balloons & ld.touches != 0
+                || (ld.calipers != 0 && !calipers_fit(ld.calipers, h, w, ld.region, ld.area_max))
             {
                 return Err(());
             }
@@ -337,7 +382,13 @@ impl Solver {
             let bad = etched > x.etched_max.min(y.etched_max)
                 || pristine > x.pristine_max.min(y.pristine_max)
                 || (x.balloons | y.balloons) & (x.touches | y.touches) != 0
-                || (x.replica != u8::MAX && y.replica != u8::MAX && x.replica != y.replica);
+                || (x.replica != u8::MAX && y.replica != u8::MAX && x.replica != y.replica)
+                || ((x.calipers | y.calipers) != 0 && {
+                    let h = x.rows.1.max(y.rows.1) - x.rows.0.min(y.rows.0) + 1;
+                    let w = x.cols.1.max(y.cols.1) - x.cols.0.min(y.cols.0) + 1;
+                    let area_max = x.area_max.min(y.area_max);
+                    !calipers_fit(x.calipers | y.calipers, h, w, x.region, area_max)
+                });
             if bad {
                 cut.push(e);
             }
