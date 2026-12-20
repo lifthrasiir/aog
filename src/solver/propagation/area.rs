@@ -142,6 +142,58 @@ impl Solver {
         Ok(num_comp)
     }
 
+    /// Under mismatch, how many shapes of each area a piece may take: the
+    /// shape bank's, the rectangles under boxy, the free polyominoes (less
+    /// the rectangles under non-boxy). Empty without mismatch, and under
+    /// meticulous (etchings tell shapes apart) or with crossbridges.
+    pub(crate) fn mismatch_shape_caps(&self) -> Vec<usize> {
+        let rules = &self.puzzle.rules;
+        if !rules.mismatch || rules.meticulous || !self.bridges.is_empty() {
+            return Vec::new();
+        }
+        // Free polyominoes by area (OEIS A000105).
+        const FREE: [usize; 15] = [
+            0, 1, 1, 2, 5, 12, 35, 108, 369, 1285, 4655, 17073, 63600, 238591, 901971,
+        ];
+        let rects = |k: usize| {
+            (1..=k)
+                .filter(|&h| k.is_multiple_of(h) && h * h <= k)
+                .count()
+        };
+        let n = self.total_cells;
+        if !rules.shape_bank.is_empty() {
+            let mut keys: Vec<_> = rules
+                .shape_bank
+                .iter()
+                .map(|s| crate::polyomino::canonical(s).cells)
+                .collect();
+            keys.sort();
+            keys.dedup();
+            let mut caps = vec![0; n + 1];
+            for k in keys {
+                if k.len() <= n {
+                    caps[k.len()] += 1;
+                }
+            }
+            return caps;
+        }
+        (0..=n)
+            .map(|k| {
+                if rules.boxy {
+                    rects(k)
+                } else if k < FREE.len() {
+                    if rules.non_boxy {
+                        FREE[k] - rects(k)
+                    } else {
+                        FREE[k]
+                    }
+                } else {
+                    usize::MAX
+                }
+            })
+            .collect()
+    }
+
     /// For each component, the cells of its biggest group of cells of one
     /// kind joined inside it (part of one section).
     fn biggest_kind_groups(&self, num_comp: usize) -> Vec<usize> {
@@ -283,6 +335,35 @@ impl Solver {
         self.prop.curr_max_area.clear();
         self.prop.curr_max_area.resize(num_comp, self.eff_max_area);
 
+        // Under mismatch, the areas whose shapes the sealed pieces use up.
+        // (Sealed: no Unknown edge to another component; growth is only
+        // worked out below.)
+        let mut used = Vec::new();
+        let mut open = Vec::new();
+        if !self.mismatch_caps.is_empty() {
+            open = vec![false; num_comp];
+            for e in 0..self.grid.num_edges() {
+                if self.edges[e] != EdgeState::Unknown {
+                    continue;
+                }
+                let (a, b) = self.grid.edge_cells(e);
+                if self.grid.cell_exists[a] && self.grid.cell_exists[b] {
+                    let (ca, cb) = (self.curr_comp_id[a], self.curr_comp_id[b]);
+                    if ca != cb {
+                        open[ca] = true;
+                        open[cb] = true;
+                    }
+                }
+            }
+            used = vec![0usize; self.mismatch_caps.len()];
+            for ci in 0..num_comp {
+                let sz = self.curr_comp_sz[ci];
+                if !open[ci] && sz < used.len() {
+                    used[sz] += 1;
+                }
+            }
+        }
+        let full = |a: usize| a < used.len() && used[a] >= self.mismatch_caps[a];
         let groups = if self.puzzle.rules.submatch && self.puzzle.rules.sectioned.is_some() {
             self.biggest_kind_groups(num_comp)
         } else {
@@ -355,6 +436,17 @@ impl Solver {
             {
                 local_min = local_min.max(n * groups[ci]).next_multiple_of(n);
                 local_max -= local_max % n;
+            }
+
+            // No shape of an area that sealed pieces use up is left for a
+            // growing one.
+            if !used.is_empty() && open[ci] {
+                while local_min <= local_max && full(local_min) {
+                    local_min += 1;
+                }
+                while local_max >= local_min && full(local_max) {
+                    local_max -= 1;
+                }
             }
 
             if let Some(a0) = target_area {
@@ -2574,7 +2666,7 @@ impl Solver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::test_helpers::make_solver;
+    use crate::solver::test_helpers::{brute_count, make_solver};
 
     #[test]
     fn propagate_bricky_rejects_4_cut() {
@@ -2632,5 +2724,53 @@ mod tests {
             s.prop.comp_buf[s.grid.cell_id(0, 0)],
             s.prop.comp_buf[s.grid.cell_id(1, 0)]
         );
+    }
+
+    /// Mismatch with few shapes of an area: sealed pieces use them up.
+    #[test]
+    fn mismatch_caps_keep_every_solution() {
+        let bank = "shape bank\n  #\n\n  ##\n\n  ###\n\n  ##\n  #.\n\n  ####";
+        let mut seen = [0usize; 3];
+        for (rule, cells, unique) in [
+            ("boxy", "_,_,_,2,_,_,_,_,1,_,_,_", true),
+            (bank, "_,_,_,_,_,3,_,_,_,_,_,2", true),
+            ("boxy", "_,_,_,_,_,_,_,_,_,6,1,_", true),
+            (bank, "_,_,3,_,2,_,_,_,_,_,_,_", true),
+            (bank, "4,_,_,_,_,_,_,_,_,2,_,_", true),
+            ("boxy", "_,_,_,_,_,4,_,_,4,_,_,_", true),
+            ("boxy", "2,_,_,_,_,_,_,_,_,_,4,_", true),
+            // Both trominoes of the bank; an L tromino under non-boxy.
+            (bank, "_,_,_,_,3,_,_,3,2,_,_,_", true),
+            (bank, "_,_,_,3,_,_,2,_,_,4,_,_", true),
+            ("non-boxy", "4,5,_,_,_,_,_,_,_,3,_,_", true),
+            ("non-boxy", "_,_,_,_,_,_,_,_,_,_,_,_", false),
+            ("maximum 3", "1,_,_,_,_,_,_,_,_,_,_,2", false),
+            ("boxy\nmaximum 4", "_,1,_,_,_,_,_,_,_,_,3,_", false),
+            ("boxy", "1,_,_,_,_,1,_,_,_,_,_,_", false),
+        ] {
+            let c: Vec<&str> = cells.split(',').collect();
+            let row = |k: usize| {
+                format!(
+                    "| {} . {} . {} . {} |",
+                    c[4 * k],
+                    c[4 * k + 1],
+                    c[4 * k + 2],
+                    c[4 * k + 3]
+                )
+            };
+            let input = format!(
+                "mismatch\n{rule}\n+---+---+---+---+\n{}\n+ . + . + . + . +\n{}\n+ . + . + . + . +\n{}\n+---+---+---+---+\n",
+                row(0),
+                row(1),
+                row(2)
+            );
+            let expect = brute_count(&input);
+            seen[expect] += 1;
+            assert!(!unique || expect == 1, "{input}");
+            let mut s = make_solver(&input);
+            s.no_sat = true;
+            assert_eq!(s.solve(), expect, "{input}");
+        }
+        assert!(seen[0] > 0 && seen[2] > 0, "{seen:?}");
     }
 }

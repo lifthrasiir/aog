@@ -109,6 +109,9 @@ pub struct Solver {
     pub(crate) has_count_clues: bool,
     /// No interior vertex has exactly three splits (see `set_inner_loopy`).
     pub(crate) inner_loopy: bool,
+    /// Under mismatch, how many shapes of each area pieces may have
+    /// (`usize::MAX`: too many to count); empty otherwise.
+    pub(crate) mismatch_caps: Vec<usize>,
     // Cell-pair constraint layer (None if no rose symbols)
     pub(crate) pair_layer: Option<pair::CellPairLayer>,
     pub(crate) pair_branch: pair::PairBranchState,
@@ -410,6 +413,7 @@ impl Solver {
             has_calipers,
             has_count_clues,
             inner_loopy: false,
+            mismatch_caps: Vec::new(),
             pair_layer: None,
             pair_branch: pair::PairBranchState::new(),
             search_depth: 0,
@@ -613,6 +617,7 @@ impl Solver {
 
         self.set_inner_loopy();
         self.prop.boxy_vertex_masks = self.boxy_vertex_masks();
+        self.mismatch_caps = self.mismatch_shape_caps();
         if self.propagate().is_err() {
             return 0;
         }

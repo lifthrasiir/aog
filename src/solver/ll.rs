@@ -640,16 +640,52 @@ mod tests {
     fn submatch_sectioned_areas_keep_every_solution() {
         let mut seen = [0usize; 3];
         for (rules, cells, unique) in [
-            ("submatch\nsectioned 3\nmaximum 6", "*_,_,_,*6,*_,*_,*_,*_,*_,_,_,*_", true),
-            ("submatch\nsectioned 2\nmaximum 4", "_,_,*_,*_,_,*_,*_,*_,4,_,_,*_", true),
-            ("submatch\nsectioned 2\nmaximum 4", "*_,_,_,*_,*4,*_,*_,_,_,*_,_,_", true),
-            ("submatch\nsectioned 3\nmaximum 6", "_,*_,_,6,_,_,*_,*_,*_,_,_,_", true),
+            (
+                "submatch\nsectioned 3\nmaximum 6",
+                "*_,_,_,*6,*_,*_,*_,*_,*_,_,_,*_",
+                true,
+            ),
+            (
+                "submatch\nsectioned 2\nmaximum 4",
+                "_,_,*_,*_,_,*_,*_,*_,4,_,_,*_",
+                true,
+            ),
+            (
+                "submatch\nsectioned 2\nmaximum 4",
+                "*_,_,_,*_,*4,*_,*_,_,_,*_,_,_",
+                true,
+            ),
+            (
+                "submatch\nsectioned 3\nmaximum 6",
+                "_,*_,_,6,_,_,*_,*_,*_,_,_,_",
+                true,
+            ),
             ("submatch\nsectioned 3", "_,*3,_,_,_,_,_,*_,_,*_,*_,_", true),
-            ("submatch\nsectioned 2\nmaximum 4", "*_,*_,_,*_,*_,2,_,_,*_,_,_,*_", true),
-            ("submatch\nsectioned 3\nmaximum 6", "_,_,*_,*_,*_,*_,_,*_,*_,*3,_,*_", true),
-            ("submatch\nsectioned 2", "*_,_,*_,_,_,*_,_,*_,*_,_,*_,_", false),
-            ("submatch\nsectioned 3", "*_,*_,_,_,*_,_,_,*_,_,_,*_,*_", false),
-            ("submatch\nsectioned 2\nmaximum 6", "*_,*_,_,_,*_,*_,_,_,*_,*_,_,_", false),
+            (
+                "submatch\nsectioned 2\nmaximum 4",
+                "*_,*_,_,*_,*_,2,_,_,*_,_,_,*_",
+                true,
+            ),
+            (
+                "submatch\nsectioned 3\nmaximum 6",
+                "_,_,*_,*_,*_,*_,_,*_,*_,*3,_,*_",
+                true,
+            ),
+            (
+                "submatch\nsectioned 2",
+                "*_,_,*_,_,_,*_,_,*_,*_,_,*_,_",
+                false,
+            ),
+            (
+                "submatch\nsectioned 3",
+                "*_,*_,_,_,*_,_,_,*_,_,_,*_,*_",
+                false,
+            ),
+            (
+                "submatch\nsectioned 2\nmaximum 6",
+                "*_,*_,_,_,*_,*_,_,_,*_,*_,_,_",
+                false,
+            ),
         ] {
             let cells: Vec<&str> = cells.split(',').collect();
             let lines: Vec<&[&str]> = cells.chunks(4).collect();
@@ -669,14 +705,36 @@ mod tests {
     #[test]
     fn count_clue_areas_keep_every_solution() {
         let grids: [&[&[&str]]; 4] = [
-            &[&["*(", "_", "*_", "_"], &["_", "*_", "_", ")"], &["*_", "_", "*_", "*_"]],
-            &[&["()", "*_", "_", "_"], &["*_", "*_", "_", "*()"], &["_", "*_", "*_", "_"]],
-            &[&["(2", "*_", "_", "*_"], &["_", "*_", "*2)", "_"], &["*_", "_", "_", "*_"]],
-            &[&["*_", "(I", "*_", "_"], &["_", "*_", "_", "*_"], &["*_", "1)", "*_", "_"]],
+            &[
+                &["*(", "_", "*_", "_"],
+                &["_", "*_", "_", ")"],
+                &["*_", "_", "*_", "*_"],
+            ],
+            &[
+                &["()", "*_", "_", "_"],
+                &["*_", "*_", "_", "*()"],
+                &["_", "*_", "*_", "_"],
+            ],
+            &[
+                &["(2", "*_", "_", "*_"],
+                &["_", "*_", "*2)", "_"],
+                &["*_", "_", "_", "*_"],
+            ],
+            &[
+                &["*_", "(I", "*_", "_"],
+                &["_", "*_", "_", "*_"],
+                &["*_", "1)", "*_", "_"],
+            ],
         ];
         let mut seen = [0usize; 3];
         for lines in grids {
-            for rules in ["maximum 3", "maximum 4", "precision 3", "minimum 2\nmaximum 4", "solitude"] {
+            for rules in [
+                "maximum 3",
+                "maximum 4",
+                "precision 3",
+                "minimum 2\nmaximum 4",
+                "solitude",
+            ] {
                 let input = ll_grid(rules, lines);
                 let expect = brute_count(&input);
                 seen[expect] += 1;
