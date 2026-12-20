@@ -142,6 +142,44 @@ impl Solver {
         Ok(num_comp)
     }
 
+    /// For each component, the cells of its biggest group of cells of one
+    /// kind joined inside it (part of one section).
+    fn biggest_kind_groups(&self, num_comp: usize) -> Vec<usize> {
+        let mut best = vec![0; num_comp];
+        let mut seen = vec![false; self.grid.num_cells()];
+        let mut stack = Vec::new();
+        for s in 0..self.grid.num_cells() {
+            if seen[s] || !self.grid.cell_exists[s] {
+                continue;
+            }
+            let ci = self.curr_comp_id[s];
+            if ci >= num_comp {
+                continue;
+            }
+            seen[s] = true;
+            let kind = self.puzzle.is_etched(s);
+            stack.push(s);
+            let mut size = 0;
+            while let Some(c) = stack.pop() {
+                size += 1;
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    let (a, b) = self.grid.edge_cells(e);
+                    let o = if a == c { b } else { a };
+                    if self.grid.cell_exists[o]
+                        && !seen[o]
+                        && self.curr_comp_id[o] == ci
+                        && self.puzzle.is_etched(o) == kind
+                    {
+                        seen[o] = true;
+                        stack.push(o);
+                    }
+                }
+            }
+            best[ci] = best[ci].max(size);
+        }
+        best
+    }
+
     /// The least area of the piece of component `ci` given the etched and
     /// pristine cells it holds and its balance and affinity clues: a
     /// balance needs as many cells of the other kind (one more for `(` or
@@ -245,6 +283,11 @@ impl Solver {
         self.prop.curr_max_area.clear();
         self.prop.curr_max_area.resize(num_comp, self.eff_max_area);
 
+        let groups = if self.puzzle.rules.submatch && self.puzzle.rules.sectioned.is_some() {
+            self.biggest_kind_groups(num_comp)
+        } else {
+            Vec::new()
+        };
         for ci in 0..num_comp {
             let mut target_area: Option<usize> = None; // first area clue value
             let mut area_count = 0u8;
@@ -301,6 +344,17 @@ impl Solver {
             }
             if self.has_count_clues {
                 local_min = local_min.max(self.count_clues_min_area(ci));
+            }
+            // Submatch and sectioned n: n sections as big as the biggest
+            // group of one kind, n times as many cells as each.
+            if let Some(n) = self
+                .puzzle
+                .rules
+                .sectioned
+                .filter(|&n| self.puzzle.rules.submatch && n >= 1 && self.bridges.is_empty())
+            {
+                local_min = local_min.max(n * groups[ci]).next_multiple_of(n);
+                local_max -= local_max % n;
             }
 
             if let Some(a0) = target_area {

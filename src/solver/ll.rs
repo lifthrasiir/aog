@@ -634,6 +634,36 @@ mod tests {
         }
     }
 
+    /// Native search under submatch and sectioned n: areas n times the
+    /// biggest group of one kind.
+    #[test]
+    fn submatch_sectioned_areas_keep_every_solution() {
+        let mut seen = [0usize; 3];
+        for (rules, cells, unique) in [
+            ("submatch\nsectioned 3\nmaximum 6", "*_,_,_,*6,*_,*_,*_,*_,*_,_,_,*_", true),
+            ("submatch\nsectioned 2\nmaximum 4", "_,_,*_,*_,_,*_,*_,*_,4,_,_,*_", true),
+            ("submatch\nsectioned 2\nmaximum 4", "*_,_,_,*_,*4,*_,*_,_,_,*_,_,_", true),
+            ("submatch\nsectioned 3\nmaximum 6", "_,*_,_,6,_,_,*_,*_,*_,_,_,_", true),
+            ("submatch\nsectioned 3", "_,*3,_,_,_,_,_,*_,_,*_,*_,_", true),
+            ("submatch\nsectioned 2\nmaximum 4", "*_,*_,_,*_,*_,2,_,_,*_,_,_,*_", true),
+            ("submatch\nsectioned 3\nmaximum 6", "_,_,*_,*_,*_,*_,_,*_,*_,*3,_,*_", true),
+            ("submatch\nsectioned 2", "*_,_,*_,_,_,*_,_,*_,*_,_,*_,_", false),
+            ("submatch\nsectioned 3", "*_,*_,_,_,*_,_,_,*_,_,_,*_,*_", false),
+            ("submatch\nsectioned 2\nmaximum 6", "*_,*_,_,_,*_,*_,_,_,*_,*_,_,_", false),
+        ] {
+            let cells: Vec<&str> = cells.split(',').collect();
+            let lines: Vec<&[&str]> = cells.chunks(4).collect();
+            let input = ll_grid(rules, &lines);
+            let expect = brute_count(&input);
+            seen[expect] += 1;
+            assert!(!unique || expect == 1, "{input}");
+            let mut s = make_solver(&input);
+            s.no_sat = true;
+            assert_eq!(s.solve(), expect, "{input}");
+        }
+        assert!(seen[0] + seen[2] > 0, "{seen:?}");
+    }
+
     /// Native search with the least areas that balance and affinity clues
     /// give their pieces.
     #[test]
