@@ -116,9 +116,17 @@ impl Solver {
         if self.sat_plain || !self.puzzle.rules.match_all || lo == hi || self.total_cells == 0 {
             return vec![None];
         }
+        // Under meticulous every piece has as many etched cells, so their
+        // number divides that of the etched cells too.
+        let etched = (0..self.grid.num_cells())
+            .filter(|&c| self.grid.cell_exists[c] && self.puzzle.is_etched(c))
+            .count();
         (lo.max(1)..=hi)
             .rev()
             .filter(|&a| self.total_cells.is_multiple_of(a))
+            .filter(|&a| {
+                !self.puzzle.rules.meticulous || etched.is_multiple_of(self.total_cells / a)
+            })
             .map(Some)
             .collect()
     }

@@ -634,6 +634,37 @@ mod tests {
         }
     }
 
+    /// SAT under match and meticulous: as many etched cells in every piece.
+    #[test]
+    fn sat_meticulous_match_keeps_every_solution() {
+        let grids: [&[&[&str]]; 4] = [
+            &[&["*_", "_", "_", "*_"], &["_", "*_", "*_", "_"]],
+            &[&["*_", "*_", "_", "_"], &["_", "_", "*_", "*_"]],
+            &[&["*_", "_", "*_"], &["_", "*_", "_"], &["*_", "_", "*_"]],
+            &[
+                &["*_", "_", "_", "_"],
+                &["_", "_", "*_", "_"],
+                &["_", "*_", "_", "_"],
+            ],
+        ];
+        let mut seen = [0usize; 3];
+        for lines in grids {
+            for rules in [
+                "match\nmeticulous",
+                "match\nmeticulous\nmaximum 4",
+                "match\nmeticulous\nminimum 2",
+            ] {
+                let input = ll_grid(rules, lines);
+                let expect = brute_count(&input);
+                seen[expect] += 1;
+                let mut s = make_solver(&input);
+                s.only_sat = true;
+                assert_eq!(s.solve(), expect, "{input}");
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+    }
+
     /// Native search under submatch with exact areas: sections of a divisor.
     #[test]
     fn submatch_divisors_keep_every_solution() {
@@ -689,7 +720,11 @@ mod tests {
             &[&["<!>", "_"], &["_", "_"], &["_", "_"], &["_", "<!>"]],
             &[&["<#>", "_", "_"], &["_", "<!>", "_"], &["_", "_", "<->"]],
             &[&["<->", "<!>", "_"], &["_", "_", "<#>"], &["<#>", "_", "_"]],
-            &[&["<!>", "_", "_", "<#>"], &["_", "<->", "_", "_"], &["_", "_", "<!>", "_"]],
+            &[
+                &["<!>", "_", "_", "<#>"],
+                &["_", "<->", "_", "_"],
+                &["_", "_", "<!>", "_"],
+            ],
         ];
         let mut seen = [0usize; 3];
         for lines in grids {
