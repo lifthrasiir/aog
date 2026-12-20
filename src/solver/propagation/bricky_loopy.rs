@@ -36,7 +36,29 @@ impl Solver {
     /// Returns whether this call turned it on.
     pub(crate) fn set_inner_loopy(&mut self) -> bool {
         let rules = &self.puzzle.rules;
-        let two_sizes = rules.size_separation && self.eff_max_area <= self.eff_min_area + 1;
+        // Under solitude every piece holds one clue cell: with area or
+        // polyomino clues alone, their areas are all the pieces have.
+        let clue_areas: Option<Vec<usize>> = rules
+            .solitude
+            .then(|| {
+                let mut a = self
+                    .puzzle
+                    .cell_clues
+                    .iter()
+                    .map(|c| match c {
+                        CellClue::Area { value, .. } => Some(*value),
+                        CellClue::Polyomino { shape, .. } => Some(shape.cells.len()),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                a.sort_unstable();
+                a.dedup();
+                Some(a)
+            })
+            .flatten()
+            .filter(|a| !a.is_empty() && a.len() <= 2);
+        let two_sizes = rules.size_separation
+            && (self.eff_max_area <= self.eff_min_area + 1 || clue_areas.is_some());
         let two_shapes = rules.mingle_shape && !rules.shape_bank.is_empty() && {
             let mut keys: Vec<_> = rules
                 .shape_bank
@@ -53,7 +75,9 @@ impl Solver {
         tracing::info!(two_sizes, two_shapes, "no T junction between four cells");
         self.inner_loopy = true;
         // The two colours by area, when the areas tell them apart.
-        let areas: Vec<usize> = if two_sizes {
+        let areas: Vec<usize> = if let Some(a) = clue_areas.filter(|_| two_sizes) {
+            a
+        } else if two_sizes {
             vec![self.eff_min_area, self.eff_max_area]
         } else {
             let mut a: Vec<usize> = rules.shape_bank.iter().map(|s| s.cells.len()).collect();
@@ -762,6 +786,32 @@ mod tests {
             } else {
                 assert!(r.is_ok());
                 assert_eq!(s.edges[e(&s, b1, b2)], EdgeState::Uncut);
+            }
+        }
+    }
+
+    /// Solitude with area clues of two values and size separation: two
+    /// sizes, so two colours.
+    #[test]
+    fn solitude_two_sizes_keep_every_solution() {
+        for (grid, unique) in [
+            ("| 1 . _ . 3 . _ . 1 . _ . _ . 3 |", true),
+            ("| 1 . _ . 3 . _ . _ . 1 . _ . 3 |", false),
+            ("| _ . 3 . _ . 1 . _ . 3 . _ . 1 |", true),
+            ("| 2 . _ . 2 . _ . 4 . _ . _ . _ |", false),
+        ] {
+            let input = format!(
+                "solitude\nsize separation\n+{}\n{grid}\n+{}\n",
+                "---+".repeat(8),
+                "---+".repeat(8)
+            );
+            let expect = brute_count(&input);
+            assert!(!unique || expect == 1, "{input}");
+            for no_sat in [true, false] {
+                let mut s = make_solver(&input);
+                s.no_sat = no_sat;
+                assert_eq!(s.solve(), expect, "{input}");
+                assert!(expect == 0 || s.inner_loopy, "{input}");
             }
         }
     }
