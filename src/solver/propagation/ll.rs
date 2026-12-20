@@ -676,7 +676,7 @@ impl Solver {
     /// differ, or an unfinished one (two joined by an edge of their kind)
     /// larger than a finished one; under the boxy rule of a kind, two
     /// sections of it joined whose bounding box holds a cell of the other
-    /// kind or none.
+    /// kind or none, or a Cut edge.
     fn ll_section_merges(&self, info: &SectionInfo, cut: &mut Vec<EdgeId>) {
         let rules = &self.puzzle.rules;
         let etched = |c: CellId| self.puzzle.is_etched(c);
@@ -724,7 +724,11 @@ impl Solver {
                 bad = (r0..=r1).any(|r| {
                     (c0..=c1).any(|col| {
                         let c = self.grid.cell_id(r, col);
-                        !self.grid.cell_exists[c] || etched(c) != etched(a)
+                        // The box is one section: no Cut edge inside it.
+                        let cut_in = (r < r1
+                            && self.edges[self.grid.h_edge(r, col)] == EdgeState::Cut)
+                            || (col < c1 && self.edges[self.grid.v_edge(r, col)] == EdgeState::Cut);
+                        !self.grid.cell_exists[c] || etched(c) != etched(a) || cut_in
                     })
                 });
             }
