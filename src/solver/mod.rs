@@ -103,6 +103,8 @@ pub struct Solver {
     pub(crate) place_cnt_uncut: Vec<u32>,
     // Pre-computed clue presence flags (set once in new())
     pub(crate) has_compass_clue: bool,
+    /// No interior vertex has exactly three splits (see `set_inner_loopy`).
+    pub(crate) inner_loopy: bool,
     // Cell-pair constraint layer (None if no rose symbols)
     pub(crate) pair_layer: Option<pair::CellPairLayer>,
     pub(crate) pair_branch: pair::PairBranchState,
@@ -389,6 +391,7 @@ impl Solver {
             place_cnt_cut: Vec::new(),
             place_cnt_uncut: Vec::new(),
             has_compass_clue,
+            inner_loopy: false,
             pair_layer: None,
             pair_branch: pair::PairBranchState::new(),
             search_depth: 0,
@@ -590,6 +593,7 @@ impl Solver {
             ));
         }
 
+        self.set_inner_loopy();
         if self.propagate().is_err() {
             return 0;
         }
@@ -645,6 +649,10 @@ impl Solver {
         // For precision puzzles without explicit shape bank, auto-populate
         // with all free polyominoes of the required size (much faster piece-based search)
         self.auto_populate_shape_bank();
+        // The shapes just listed may allow only two.
+        if self.set_inner_loopy() && self.propagate().is_err() {
+            return 0;
+        }
 
         if std::env::var_os("AOG_NO_PLACE").is_none() {
             self.init_clue_placement_tables();
@@ -933,6 +941,50 @@ pub(crate) mod test_helpers {
             s.mark_pre_cut(e);
         }
         s
+    }
+
+    /// Solutions of `input` by brute force over the Unknown edges (at most
+    /// 2, as `solve` counts them).
+    #[cfg(test)]
+    pub fn brute_count(input: &str) -> usize {
+        brute_solutions(input).len().min(2)
+    }
+
+    /// Every solution of `input` by brute force, as the states of all edges.
+    #[cfg(test)]
+    pub fn brute_solutions(input: &str) -> Vec<Vec<EdgeState>> {
+        // Without derived clues, so that it checks them too.
+        let base = make_solver_with(input, false);
+        let unk: Vec<usize> = (0..base.grid.num_edges())
+            .filter(|&e| base.edges[e] == EdgeState::Unknown)
+            .collect();
+        let mut found = Vec::new();
+        for mask in 0u32..1 << unk.len() {
+            let mut s = base.clone();
+            for (i, &e) in unk.iter().enumerate() {
+                s.edges[e] = if mask >> i & 1 == 1 {
+                    EdgeState::Cut
+                } else {
+                    EdgeState::Uncut
+                };
+            }
+            let pieces = s.compute_pieces();
+            let mut of = vec![usize::MAX; s.grid.num_cells()];
+            for (i, p) in pieces.iter().enumerate() {
+                for &c in &p.cells {
+                    of[c] = i;
+                }
+            }
+            // A Cut edge inside a piece is no partition.
+            let split = unk.iter().all(|&e| {
+                let (a, b) = s.grid.edge_cells(e);
+                (s.edges[e] == EdgeState::Cut) == (of[a] != of[b])
+            });
+            if split && s.validate(&pieces) {
+                found.push(s.edges.clone());
+            }
+        }
+        found
     }
 }
 

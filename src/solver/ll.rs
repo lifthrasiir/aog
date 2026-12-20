@@ -355,7 +355,7 @@ impl Solver {
 
 #[cfg(test)]
 mod tests {
-    use crate::solver::test_helpers::make_solver;
+    use crate::solver::test_helpers::{brute_count, brute_solutions, make_solver};
     use crate::types::EdgeState;
 
     /// Validate `input` with every Unknown edge set to `fill`.
@@ -525,48 +525,6 @@ mod tests {
             &format!("pristine non-boxy\n{ell}"),
             EdgeState::Uncut
         ));
-    }
-
-    /// Solutions of `input` by brute force over the Unknown edges (at most
-    /// 2, as `solve` counts them).
-    fn brute_count(input: &str) -> usize {
-        brute_solutions(input).len().min(2)
-    }
-
-    /// Every solution of `input` by brute force, as the states of all edges.
-    fn brute_solutions(input: &str) -> Vec<Vec<EdgeState>> {
-        // Without derived clues, so that it checks them too.
-        let base = crate::solver::test_helpers::make_solver_with(input, false);
-        let unk: Vec<usize> = (0..base.grid.num_edges())
-            .filter(|&e| base.edges[e] == EdgeState::Unknown)
-            .collect();
-        let mut found = Vec::new();
-        for mask in 0u32..1 << unk.len() {
-            let mut s = base.clone();
-            for (i, &e) in unk.iter().enumerate() {
-                s.edges[e] = if mask >> i & 1 == 1 {
-                    EdgeState::Cut
-                } else {
-                    EdgeState::Uncut
-                };
-            }
-            let pieces = s.compute_pieces();
-            let mut of = vec![usize::MAX; s.grid.num_cells()];
-            for (i, p) in pieces.iter().enumerate() {
-                for &c in &p.cells {
-                    of[c] = i;
-                }
-            }
-            // A Cut edge inside a piece is no partition.
-            let split = unk.iter().all(|&e| {
-                let (a, b) = s.grid.edge_cells(e);
-                (s.edges[e] == EdgeState::Cut) == (of[a] != of[b])
-            });
-            if split && s.validate(&pieces) {
-                found.push(s.edges.clone());
-            }
-        }
-        found
     }
 
     #[test]

@@ -179,7 +179,7 @@ impl Solver {
 
             run_prop!(
                 "bricky_loopy",
-                self.puzzle.rules.bricky || self.puzzle.rules.loopy,
+                self.puzzle.rules.bricky || self.puzzle.rules.loopy || self.inner_loopy,
                 self.propagate_bricky_loopy()
             );
             run_prop!(

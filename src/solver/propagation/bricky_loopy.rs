@@ -27,14 +27,47 @@ impl Solver {
         (cut, unknown)
     }
 
+    /// Two pieces that differ in size (shape) touch whenever they are
+    /// adjacent, so with only two sizes (shapes) allowed under size
+    /// separation (mingle shape) the pieces can be coloured in two colours.
+    /// Three splits at a vertex between four existing cells make a T,
+    /// where three pieces touch each other: the T is forbidden there, as
+    /// under loopy. (Meticulous counts etchings in shapes: not then.)
+    /// Returns whether this call turned it on.
+    pub(crate) fn set_inner_loopy(&mut self) -> bool {
+        let rules = &self.puzzle.rules;
+        let two_sizes = rules.size_separation && self.eff_max_area <= self.eff_min_area + 1;
+        let two_shapes = rules.mingle_shape && !rules.shape_bank.is_empty() && {
+            let mut keys: Vec<_> = rules
+                .shape_bank
+                .iter()
+                .map(crate::polyomino::canonical)
+                .collect();
+            keys.sort_by(|a, b| a.cells.cmp(&b.cells));
+            keys.dedup_by(|a, b| a.cells == b.cells);
+            keys.len() <= 2
+        };
+        if self.inner_loopy || rules.meticulous || !(two_sizes || two_shapes) {
+            return false;
+        }
+        tracing::info!(two_sizes, two_shapes, "no T junction between four cells");
+        self.inner_loopy = true;
+        true
+    }
+
     pub(crate) fn propagate_bricky_loopy(&mut self) -> Result<bool, ()> {
         let mut progress = false;
-        let is_loopy = self.puzzle.rules.loopy;
         for i in 0..=self.grid.rows {
             for j in 0..=self.grid.cols {
                 // The outer border and the boundary of missing cells count as
                 // split, as in the game.
                 let (cut_count, unk_edges) = self.vertex_split_state(i, j);
+                let inner = self
+                    .grid
+                    .vertex_cells(i, j)
+                    .iter()
+                    .all(|c| c.is_some_and(|c| self.grid.cell_exists[c]));
+                let is_loopy = self.puzzle.rules.loopy || (self.inner_loopy && inner);
 
                 if is_loopy {
                     // Loopy: exactly 3 cuts is forbidden (T-junctions).
@@ -100,7 +133,7 @@ impl Solver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::test_helpers::make_solver;
+    use crate::solver::test_helpers::{brute_count, make_solver};
 
     #[test]
     fn propagate_bricky_rejects_4_cut() {
@@ -334,5 +367,67 @@ mod tests {
             result.is_err(),
             "loopy: exactly 3 Cut + 1 Uncut (T-junction confirmed) should be contradiction"
         );
+    }
+
+    /// Two sizes under size separation, or two shapes under mingle shape:
+    /// no T between four cells, but on the border and missing cells still.
+    #[test]
+    fn inner_loopy_keeps_every_solution() {
+        // Two sizes leave few partitions: strips, rings, and none at all.
+        let grids = [
+            "\
++---+---+---+---+
+| _ . _ . _ . _ |
++---+---+---+---+
+",
+            "\
++---+---+---+---+
+| _ . _ . _ . _ |
++ . +---+---+ . +
+| _ |       | _ |
++ . +---+---+ . +
+| _ . _ . _ . _ |
++---+---+---+---+
+",
+            "\
++---+---+---+---+
+| _ . _ . _ . _ |
++ . + . + . + . +
+| _ . _ . _ . _ |
++ . + . + . + . +
+| _ . _ . _ . _ |
++---+---+---+---+
+",
+            "\
++---+---+---+---+
+| _ . 2 . _ . _ |
++ . + . + . + . +
+| _ . _ . _ . _ |
++ . + . + . + . +
+| _ . _ . 3 . _ |
++---+---+---+---+
+",
+        ];
+        let rules = [
+            ("size separation\nminimum 2\nmaximum 3", true),
+            ("size separation\nminimum 1\nmaximum 2", true),
+            ("size separation\nminimum 2\nmaximum 4", false),
+            ("mingle shape\nshape bank\n  ##\n\n  ###", true),
+            ("mingle shape\nshape bank\n  ##\n\n  ##\n  #.", true),
+            ("mingle shape\nshape bank\n  ##\n\n  ###\n\n  ##\n  #.", false),
+        ];
+        for grid in grids {
+            for (rule, inner) in rules {
+                let input = format!("{rule}\n{grid}");
+                let expect = brute_count(&input);
+                for no_sat in [true, false] {
+                    let mut s = make_solver(&input);
+                    s.no_sat = no_sat;
+                    assert_eq!(s.solve(), expect, "{input}");
+                    // A contradiction may stop the solver before.
+                    assert!(expect == 0 || s.inner_loopy == inner, "{input}");
+                }
+            }
+        }
     }
 }
