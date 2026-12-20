@@ -2,14 +2,13 @@ use super::super::Solver;
 use crate::types::*;
 
 impl Solver {
-    /// Geometric interaction between Gemini and Delta clues at a vertex.
-    ///
-    /// If a Gemini edge and a Delta edge (both same orientation) meet at a vertex,
-    /// the two orthogonal edges at that vertex cannot BOTH be Uncut, because that
-    /// would merge the pieces on both sides, requiring Shape(L) == Shape(R)
-    /// (Gemini) and Shape(L) != Shape(R) (Delta) simultaneously.
-    ///
-    /// If Bricky rule is on, they also cannot BOTH be Cut (as clues are already Cut).
+    /// Two edge clues in line, meeting at a vertex: if both edges across
+    /// them at that vertex were Uncut, both clues would hold between the
+    /// same two pieces (the first cells of the two clue edges, by row or
+    /// column, in one piece and the second in the other). When the two
+    /// clues cannot hold together, the two edges across are not both
+    /// Uncut, and under bricky not both Cut either (the clue edges are Cut,
+    /// that would make a cross).
     pub(crate) fn propagate_delta_gemini_interaction(&mut self) -> Result<bool, ()> {
         let mut progress = false;
         let mut edge_kinds = vec![None; self.grid.num_edges()];
@@ -22,33 +21,18 @@ impl Solver {
                 let ve = self.grid.vertex_edges(r, c);
                 let (h_west, h_east) = ve.horiz;
                 let (v_north, v_south) = ve.vert;
-
-                // Case 1: Gemini/Delta on collinear h_edge pair (h_west, h_east).
-                // They form a straight horizontal line through vertex (r, c).
-                // Transverse edges are (v_north, v_south).
-                if let (Some(e1), Some(e2)) = (h_west, h_east) {
-                    if matches!(
-                        (edge_kinds[e1], edge_kinds[e2]),
-                        (Some(EdgeClueKind::Gemini), Some(EdgeClueKind::Delta))
-                            | (Some(EdgeClueKind::Delta), Some(EdgeClueKind::Gemini))
-                    ) {
-                        if let (Some(t1), Some(t2)) = (v_north, v_south) {
-                            progress |= self.propagate_transverse_pair(t1, t2)?;
-                        }
-                    }
-                }
-
-                // Case 2: Gemini/Delta on collinear v_edge pair (v_north, v_south).
-                // They form a straight vertical line through vertex (r, c).
-                // Transverse edges are (h_west, h_east).
-                if let (Some(e1), Some(e2)) = (v_north, v_south) {
-                    if matches!(
-                        (edge_kinds[e1], edge_kinds[e2]),
-                        (Some(EdgeClueKind::Gemini), Some(EdgeClueKind::Delta))
-                            | (Some(EdgeClueKind::Delta), Some(EdgeClueKind::Gemini))
-                    ) {
-                        if let (Some(t1), Some(t2)) = (h_west, h_east) {
-                            progress |= self.propagate_transverse_pair(t1, t2)?;
+                // Clues on h_west and h_east (a horizontal line through the
+                // vertex) are crossed by v_north and v_south, and the other
+                // way round.
+                for ((e1, e2), (t1, t2)) in [
+                    ((h_west, h_east), (v_north, v_south)),
+                    ((v_north, v_south), (h_west, h_east)),
+                ] {
+                    if let (Some(e1), Some(e2), Some(t1), Some(t2)) = (e1, e2, t1, t2) {
+                        if let (Some(k1), Some(k2)) = (edge_kinds[e1], edge_kinds[e2]) {
+                            if clues_conflict(k1, k2) {
+                                progress |= self.propagate_transverse_pair(t1, t2)?;
+                            }
                         }
                     }
                 }
@@ -97,10 +81,26 @@ impl Solver {
     }
 }
 
+/// Whether edge clues `a` and `b` cannot hold between the same two
+/// pieces, with the first cell of each edge (by row or column) in one piece.
+fn clues_conflict(a: EdgeClueKind, b: EdgeClueKind) -> bool {
+    use EdgeClueKind::*;
+    match (a, b) {
+        // Same shape: same area, so no inequality and no difference.
+        (Gemini, Delta) | (Delta, Gemini) => true,
+        (Gemini, Inequality { .. }) | (Inequality { .. }, Gemini) => true,
+        (Gemini, Diff { value }) | (Diff { value }, Gemini) => value > 0,
+        (Inequality { smaller_first: x }, Inequality { smaller_first: y }) => x != y,
+        (Inequality { .. }, Diff { value }) | (Diff { value }, Inequality { .. }) => value == 0,
+        (Diff { value: x }, Diff { value: y }) => x != y,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::test_helpers::make_solver;
+    use crate::solver::test_helpers::{brute_count, make_solver};
 
     #[test]
     fn propagate_delta_gemini_h_pair_forces_cut() {
@@ -217,5 +217,85 @@ mod tests {
         assert!(result.is_ok());
         assert!(result.unwrap());
         assert_eq!(s.edges[h_east], EdgeState::Cut);
+    }
+
+    /// Pairs of edge clues in line, across a horizontal and a vertical line.
+    #[test]
+    fn clue_pairs_keep_every_solution() {
+        let clues = [
+            ("g", "d"),
+            ("g", "v"),
+            ("^", "g"),
+            ("g", "<1>"),
+            ("g", "<0>"),
+            ("^", "v"),
+            ("^", "^"),
+            ("v", "<0>"),
+            ("<1>", "^"),
+            ("<1>", "<2>"),
+            ("<1>", "<1>"),
+            ("d", "<0>"),
+        ];
+        let vert = |c: &str| match c {
+            "^" => "<".to_string(),
+            "v" => ">".to_string(),
+            c => c.to_string(),
+        };
+        let mut seen = [0usize; 3];
+        for (a, b) in clues {
+            for rule in ["", "bricky", "maximum 3"] {
+                for cells in [["_", "_", "_"], ["2", "_", "_"], ["_", "3", "1"]] {
+                    // a and b in line between rows 1 and 2, then between
+                    // columns 2 and 3 (rotating the inequality signs).
+                    let pad = |c: &str| format!("{c:^3}");
+                    let h = format!(
+                        "{rule}\n+---+---+---+\n| {} . _ . _ |\n+{}+{}+ . +\n| _ . {} . _ |\n\
+                         + . + . + . +\n| _ . _ . {} |\n+---+---+---+\n",
+                        cells[0],
+                        pad(a),
+                        pad(b),
+                        cells[1],
+                        cells[2]
+                    );
+                    let v = format!(
+                        "{rule}\n+---+---+---+\n| {} . _ {} _ |\n+ . + . + . +\n| _ . {} {} _ |\n\
+                         + . + . + . +\n| _ . _ . {} |\n+---+---+---+\n",
+                        cells[0],
+                        vert(a),
+                        cells[1],
+                        vert(b),
+                        cells[2]
+                    );
+                    for input in [h, v] {
+                        let expect = brute_count(&input);
+                        seen[expect] += 1;
+                        let mut s = make_solver(&input);
+                        s.no_sat = true;
+                        assert_eq!(s.solve(), expect, "{input}");
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+        // Unique solutions with both edges across Uncut: the clues agree.
+        for (a, b, c) in [
+            ("^", "^", "3,3,_,_,4,4,4,1,1"),
+            ("^", "^", "_,2,4,4,_,4,_,3,_"),
+            ("<1>", "<1>", "4,_,_,5,_,4,5,_,_"),
+            ("v", "<1>", "_,_,4,3,_,_,1,_,_"),
+            ("d", "<0>", "3,_,3,_,_,2,1,3,2"),
+            ("g", "<0>", "2,_,1,2,_,1,_,3,3"),
+        ] {
+            let c: Vec<&str> = c.split(',').collect();
+            let input = format!(
+                "+---+---+---+\n| {} . {} . {} |\n+{a:^3}+{b:^3}+ . +\n| {} . {} . {} |\n\
+                 + . + . + . +\n| {} . {} . {} |\n+---+---+---+\n",
+                c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]
+            );
+            assert_eq!(brute_count(&input), 1, "{input}");
+            let mut s = make_solver(&input);
+            s.no_sat = true;
+            assert_eq!(s.solve(), 1, "{input}");
+        }
     }
 }
