@@ -634,6 +634,53 @@ mod tests {
         }
     }
 
+    /// Native search under submatch with exact areas: sections of a divisor.
+    #[test]
+    fn submatch_divisors_keep_every_solution() {
+        let grids: [&[&[&str]]; 4] = [
+            &[
+                &["*_", "_", "*_", "*_"],
+                &["_", "*_", "_", "_"],
+                &["*_", "*_", "_", "*_"],
+            ],
+            &[
+                &["*_", "*_", "_", "_"],
+                &["_", "*_", "*_", "_"],
+                &["_", "_", "*_", "*_"],
+            ],
+            &[
+                &["_", "*_", "_", "*_"],
+                &["*_", "_", "*_", "_"],
+                &["*_", "*_", "_", "_"],
+            ],
+            &[
+                &["*_", "_", "4", "_"],
+                &["_", "*_", "*_", "_"],
+                &["*_", "*_", "_", "*_"],
+            ],
+        ];
+        let mut seen = [0usize; 3];
+        for lines in grids {
+            for rules in [
+                "submatch\nprecision 3",
+                "submatch\nprecision 4",
+                "submatch\nprecision 6",
+                "submatch\nprecision 2",
+                "submatch\nprecision 3\netched minimum 1\npristine minimum 1",
+                "submatch\nprecision 4\netched minimum 1\npristine minimum 1",
+                "submatch\nminimum 3\nmaximum 4",
+            ] {
+                let input = ll_grid(rules, lines);
+                let expect = brute_count(&input);
+                seen[expect] += 1;
+                let mut s = make_solver(&input);
+                s.no_sat = true;
+                assert_eq!(s.solve(), expect, "{input}");
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+    }
+
     /// Native search with the least areas of calipers pieces.
     #[test]
     fn calipers_areas_keep_every_solution() {

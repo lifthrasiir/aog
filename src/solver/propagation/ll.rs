@@ -856,6 +856,51 @@ impl Solver {
             }
         }
 
+        // Under submatch a piece of area A is k sections of A / k cells. With
+        // two sections or more they have at most d cells, the largest
+        // proper divisor of A: a group of d cells is a full section, and a
+        // bigger group leaves the piece one section, of one kind.
+        let area = (self.prop.curr_min_area.len() > ci
+            && self.prop.curr_min_area[ci] == self.prop.curr_max_area[ci])
+            .then(|| self.prop.curr_min_area[ci]);
+        if let Some(a) = area.filter(|&a| rules.submatch && a >= 2 && self.bridges.is_empty()) {
+            let d = a / (2..=a).find(|p| a.is_multiple_of(*p)).unwrap();
+            let biggest = groups.iter().map(|(g, _)| g.len()).max().unwrap_or(0);
+            let multi = groups.len() >= 2;
+            if biggest > d && multi {
+                return Err(());
+            }
+            for (g, open) in &groups {
+                // A finished section has A / k cells (alone, it has to be the
+                // whole piece or there will be other sections).
+                if !open && !a.is_multiple_of(g.len()) {
+                    return Err(());
+                }
+                // Full: no cell of its kind may join it. One kind only: no
+                // cell of the other kind may.
+                let same = if multi && g.len() == d {
+                    true
+                } else if biggest > d {
+                    false
+                } else {
+                    continue;
+                };
+                for &c in g {
+                    for e in self.grid.cell_edges(c).into_iter().flatten() {
+                        let (x, y) = self.grid.edge_cells(e);
+                        let o = if x == c { y } else { x };
+                        if self.grid.cell_exists[o]
+                            && !in_comp(o)
+                            && (etched(o) == etched(c)) == same
+                            && self.edges[e] == EdgeState::Unknown
+                        {
+                            cut.push(e);
+                        }
+                    }
+                }
+            }
+        }
+
         for (g, open) in &groups {
             let er = if etched(g[0]) {
                 &rules.etched_rules
