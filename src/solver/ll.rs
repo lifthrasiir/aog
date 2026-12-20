@@ -634,6 +634,32 @@ mod tests {
         }
     }
 
+    /// Native search with anchors kept from balloons on their side.
+    #[test]
+    fn anchors_balloons_keep_every_solution() {
+        // Balloons away from their side, which they would touch at once.
+        let grids: [&[&[&str]]; 6] = [
+            &[&["_", "_", "_", "_"], &["_", "!^", "_", "_"], &["_", "^", "_", "_"]],
+            &[&["_", "_", "_", "_"], &["!>", "!^", "!^", "!^"], &["^", "_", "_", "_"]],
+            &[&["_", "_", "_", "_"], &["_", "!<", "<", "_"], &["_", "_", "_", "_"]],
+            &[&["_", "_", "_", "_"], &["_", "!v", "!v", "_"], &["_", "^", "_", "v"]],
+            &[&["_", "_", "_", "_"], &["!>", "!>", "!>", "_"], &["_", ">", "_", "_"]],
+            &[&["_", "v", "_", "_"], &["!v", "_", "!^", "_"], &["_", "_", "^", "_"]],
+        ];
+        let mut seen = [0usize; 3];
+        for lines in grids {
+            for rules in ["maximum 3", "maximum 4", "precision 3", "minimum 2\nmaximum 5", "boxy"] {
+                let input = ll_grid(rules, lines);
+                let expect = brute_count(&input);
+                seen[expect] += 1;
+                let mut s = make_solver(&input);
+                s.no_sat = true;
+                assert_eq!(s.solve(), expect, "{input}");
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+    }
+
     /// SAT under match and meticulous: as many etched cells in every piece.
     #[test]
     fn sat_meticulous_match_keeps_every_solution() {

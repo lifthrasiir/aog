@@ -61,6 +61,8 @@ struct Load {
     balloons: u8,
     /// Sides some cell touches.
     touches: u8,
+    /// Sides some cell must touch (anchors).
+    anchors: u8,
     /// Replica letter (`u8::MAX`: none).
     replica: u8,
     /// Calipers kinds (bit per `CalipersKind`), bounding box (first and
@@ -300,6 +302,7 @@ impl Solver {
                 pristine_max: counts.pristine.1,
                 balloons: 0,
                 touches: 0,
+                anchors: 0,
                 replica: u8::MAX,
                 calipers: 0,
                 rows: (usize::MAX, 0),
@@ -386,6 +389,7 @@ impl Solver {
                             if rl.touches & dir_bit(*dir) == 0 {
                                 return Err(());
                             }
+                            ld.anchors |= dir_bit(*dir);
                         }
                         CellClue::Balloon { dir, .. } => ld.balloons |= dir_bit(*dir),
                         CellClue::Calipers { kind, .. } => ld.calipers |= calipers_bit(*kind),
@@ -411,7 +415,7 @@ impl Solver {
             let (h, w) = (ld.rows.1 - ld.rows.0 + 1, ld.cols.1 - ld.cols.0 + 1);
             if ld.etched > ld.etched_max
                 || ld.pristine > ld.pristine_max
-                || ld.balloons & ld.touches != 0
+                || ld.balloons & (ld.touches | ld.anchors) != 0
                 || (ld.calipers != 0 && !calipers_fit(ld.calipers, h, w, ld.region, ld.area_max))
             {
                 return Err(());
@@ -439,6 +443,16 @@ impl Solver {
             self.ll_section_merges(&info, &mut cut);
         }
 
+        // An anchor's piece reaches its side of the glass through cells
+        // whose pieces may touch that side (not those of a balloon there).
+        for ci in 0..num_comp {
+            let Some(ld) = loads[ci] else { continue };
+            let need = ld.anchors & !ld.touches;
+            if need != 0 && !self.ll_anchor_reach(ci, need, &loads) {
+                return Err(());
+            }
+        }
+
         // Merges that would break a bound which only grows with the piece.
         for e in 0..self.grid.num_edges() {
             if self.edges[e] != EdgeState::Unknown {
@@ -459,7 +473,7 @@ impl Solver {
             let pristine = x.pristine + y.pristine;
             let bad = etched > x.etched_max.min(y.etched_max)
                 || pristine > x.pristine_max.min(y.pristine_max)
-                || (x.balloons | y.balloons) & (x.touches | y.touches) != 0
+                || (x.balloons | y.balloons) & (x.touches | y.touches | x.anchors | y.anchors) != 0
                 || (x.replica != u8::MAX && y.replica != u8::MAX && x.replica != y.replica)
                 || ((x.calipers | y.calipers) != 0 && {
                     let h = x.rows.1.max(y.rows.1) - x.rows.0.min(y.rows.0) + 1;
@@ -736,6 +750,47 @@ impl Solver {
                 cut.push(e);
             }
         }
+    }
+
+    /// Whether component `ci` can reach, over edges that are not Cut, a
+    /// cell touching each side in `need` without taking in a component
+    /// with a balloon on that side.
+    fn ll_anchor_reach(&self, ci: usize, need: u8, loads: &[Option<Load>]) -> bool {
+        (0..4).filter(|b| need >> b & 1 == 1).all(|b| {
+            let side = 1u8 << b;
+            let mut seen = vec![false; self.grid.num_cells()];
+            let mut stack: Vec<CellId> = self.comp_cells[ci].clone();
+            for &c in &stack {
+                seen[c] = true;
+            }
+            while let Some(c) = stack.pop() {
+                if self.prop.ll_glass[c] & side != 0 {
+                    return true;
+                }
+                for e in self.grid.cell_edges(c).into_iter().flatten() {
+                    if self.edges[e] == EdgeState::Cut {
+                        continue;
+                    }
+                    let (a, x) = self.grid.edge_cells(e);
+                    let o = if a == c { x } else { a };
+                    if !self.grid.cell_exists[o] || seen[o] {
+                        continue;
+                    }
+                    let oc = self.curr_comp_id[o];
+                    if loads[oc].is_some_and(|l| l.balloons & side != 0) {
+                        continue;
+                    }
+                    // Its whole component comes along.
+                    for &m in &self.comp_cells[oc] {
+                        if !seen[m] {
+                            seen[m] = true;
+                            stack.push(m);
+                        }
+                    }
+                }
+            }
+            false
+        })
     }
 
     fn ll_sections(
