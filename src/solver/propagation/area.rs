@@ -142,6 +142,56 @@ impl Solver {
         Ok(num_comp)
     }
 
+    /// The least area of the piece of component `ci` given its calipers
+    /// clues and bounding box (1 without them): a connected set spanning
+    /// an H x W box has H + W - 1 cells or more, and H * W under boxy.
+    /// Under non-boxy the box is not one cell wide (that would be a line).
+    fn calipers_min_area(&self, ci: usize) -> usize {
+        let mut kinds = 0u8;
+        let (mut r0, mut r1, mut c0, mut c1) = (usize::MAX, 0, usize::MAX, 0);
+        for &c in &self.comp_cells[ci] {
+            let (r, col) = self.grid.cell_pos(c);
+            (r0, r1, c0, c1) = (r0.min(r), r1.max(r), c0.min(col), c1.max(col));
+            for &k in &self.cell_clues_indexed[c] {
+                if let CellClue::Calipers { kind, .. } = self.puzzle.cell_clues[k] {
+                    kinds |= match kind {
+                        CalipersKind::Tall => 1,
+                        CalipersKind::Wide => 2,
+                        CalipersKind::Square => 4,
+                    };
+                }
+            }
+        }
+        if kinds == 0 || r0 > r1 {
+            return 1;
+        }
+        let (h, w) = (r1 - r0 + 1, c1 - c0 + 1);
+        let rules = &self.puzzle.rules;
+        let thin = if rules.non_boxy { 2 } else { 1 };
+        // The smallest box of the kind holding an h x w one.
+        let (hh, ww) = match kinds {
+            1 => {
+                let ww = w.max(thin);
+                (h.max(ww + 1), ww)
+            }
+            2 => {
+                let hh = h.max(thin);
+                (hh, w.max(hh + 1))
+            }
+            4 => {
+                let s = h.max(w).max(thin);
+                (s, s)
+            }
+            // Kinds that exclude each other: no piece at all.
+            _ => return usize::MAX,
+        };
+        if rules.boxy {
+            hh * ww
+        } else {
+            hh + ww - 1
+        }
+    }
+
     /// Per-component area bounds, growth edges and the checks and forcings
     /// that depend on Cut edges. May force edges.
     fn build_component_bounds(&mut self, num_comp: usize) -> Result<usize, ()> {
@@ -201,6 +251,12 @@ impl Solver {
 
             if self.puzzle.rules.solitude && area_count > 1 {
                 return Err(());
+            }
+
+            // Calipers: the least area a piece of that kind can have with
+            // the component's bounding box.
+            if self.has_calipers && self.bridges.is_empty() {
+                local_min = local_min.max(self.calipers_min_area(ci));
             }
 
             if let Some(a0) = target_area {

@@ -634,6 +634,40 @@ mod tests {
         }
     }
 
+    /// Native search with the least areas of calipers pieces.
+    #[test]
+    fn calipers_areas_keep_every_solution() {
+        let grids: [&[&[&str]]; 5] = [
+            &[&["<!>", "_", "<->"], &["_", "_", "_"], &["<->", "_", "<!>"]],
+            &[&["<!>", "_"], &["_", "_"], &["_", "_"], &["_", "<!>"]],
+            &[&["<#>", "_", "_"], &["_", "<!>", "_"], &["_", "_", "<->"]],
+            &[&["<->", "<!>", "_"], &["_", "_", "<#>"], &["<#>", "_", "_"]],
+            &[&["<!>", "_", "_", "<#>"], &["_", "<->", "_", "_"], &["_", "_", "<!>", "_"]],
+        ];
+        let mut seen = [0usize; 3];
+        for lines in grids {
+            for rules in [
+                "maximum 3",
+                "maximum 4",
+                "non-boxy\nmaximum 4",
+                "non-boxy\nmaximum 5",
+                "boxy\nmaximum 4",
+                "boxy\nmaximum 6",
+                "precision 3",
+                "minimum 3\nmaximum 4",
+                "non-boxy\nprecision 4",
+            ] {
+                let input = ll_grid(rules, lines);
+                let expect = brute_count(&input);
+                seen[expect] += 1;
+                let mut s = make_solver(&input);
+                s.no_sat = true;
+                assert_eq!(s.solve(), expect, "{input}");
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+    }
+
     #[test]
     fn sat_sections_keep_every_solution() {
         // Etched cells by row-major index on a 3x3 grid.
