@@ -55,6 +55,126 @@ impl Solver {
         true
     }
 
+    /// Cut patterns allowed at interior vertices (four existing cells) under
+    /// the boxy rule, as masks over the 16 patterns of the edges north,
+    /// south, west and east of the vertex (bits 0 to 3 of a pattern).
+    ///
+    /// A single Cut never parts anything; an L of two Cuts leaves three
+    /// cells of one piece around a fourth of another, no rectangle. A
+    /// rectangle touches a vertex from one side only, so the pieces there
+    /// are exactly the cells joined around it: a watchtower fixes the
+    /// number of Cuts (straight for 2). Bricky drops the cross, loopy (or
+    /// inner loopy) the T. Empty without boxy, or with crossbridges.
+    pub(crate) fn boxy_vertex_masks(&self) -> Vec<(usize, usize, u16)> {
+        if !self.puzzle.rules.boxy || !self.bridges.is_empty() {
+            return Vec::new();
+        }
+        let rules = &self.puzzle.rules;
+        let mut watch = vec![0usize; (self.grid.rows + 1) * (self.grid.cols + 1)];
+        for clue in &self.puzzle.vertex_clues {
+            watch[clue.vertex] = clue.value;
+        }
+        // Pieces around the vertex for a pattern, 0 if not allowed.
+        let pieces = |p: u16| -> usize {
+            let (n, s) = (p & 1, p >> 1 & 1);
+            match p.count_ones() {
+                0 => 1,
+                // Straight if N and S are both Cut (or W and E), else an L.
+                2 if n == s => 2,
+                3 => 3,
+                4 => 4,
+                _ => 0,
+            }
+        };
+        let mut out = Vec::new();
+        for i in 1..self.grid.rows {
+            for j in 1..self.grid.cols {
+                let inner = self
+                    .grid
+                    .vertex_cells(i, j)
+                    .iter()
+                    .all(|c| c.is_some_and(|c| self.grid.cell_exists[c]));
+                if !inner {
+                    continue;
+                }
+                let v = watch[self.grid.vertex(i, j)];
+                let mut mask = 0u16;
+                for p in 0u16..16 {
+                    let k = pieces(p);
+                    let ok = k > 0
+                        && !(rules.bricky && k == 4)
+                        && !((rules.loopy || self.inner_loopy) && k == 3)
+                        && (v == 0 || v == k);
+                    if ok {
+                        mask |= 1 << p;
+                    }
+                }
+                out.push((i, j, mask));
+            }
+        }
+        out
+    }
+
+    /// Keeps the edges around each vertex of `boxy_vertex_masks` to its
+    /// allowed patterns: an edge that has one state in all the patterns
+    /// still possible gets it.
+    pub(crate) fn propagate_boxy_vertices(&mut self) -> Result<bool, ()> {
+        let mut progress = false;
+        for k in 0..self.prop.boxy_vertex_masks.len() {
+            let (i, j, mask) = self.prop.boxy_vertex_masks[k];
+            let [nw, ne, sw, se] = self.grid.vertex_cells(i, j);
+            let (nw, ne, sw, se) = (nw.unwrap(), ne.unwrap(), sw.unwrap(), se.unwrap());
+            let es = [
+                self.grid.edge_between(nw, ne).unwrap(),
+                self.grid.edge_between(sw, se).unwrap(),
+                self.grid.edge_between(nw, sw).unwrap(),
+                self.grid.edge_between(ne, se).unwrap(),
+            ];
+            let mut live = 0u16;
+            for p in 0u16..16 {
+                if mask >> p & 1 == 0 {
+                    continue;
+                }
+                let fits = es.iter().enumerate().all(|(b, &e)| match self.edges[e] {
+                    EdgeState::Cut => p >> b & 1 == 1,
+                    EdgeState::Uncut => p >> b & 1 == 0,
+                    EdgeState::Unknown => true,
+                });
+                if fits {
+                    live |= 1 << p;
+                }
+            }
+            if live == 0 {
+                return Err(());
+            }
+            for (b, &e) in es.iter().enumerate() {
+                if self.edges[e] != EdgeState::Unknown {
+                    continue;
+                }
+                let (mut cut, mut uncut) = (false, false);
+                for p in 0u16..16 {
+                    if live >> p & 1 == 1 {
+                        if p >> b & 1 == 1 {
+                            cut = true;
+                        } else {
+                            uncut = true;
+                        }
+                    }
+                }
+                let s = match (cut, uncut) {
+                    (true, false) => EdgeState::Cut,
+                    (false, true) => EdgeState::Uncut,
+                    _ => continue,
+                };
+                if !self.set_edge(e, s) {
+                    return Err(());
+                }
+                progress = true;
+            }
+        }
+        Ok(progress)
+    }
+
     pub(crate) fn propagate_bricky_loopy(&mut self) -> Result<bool, ()> {
         let mut progress = false;
         for i in 0..=self.grid.rows {
@@ -414,7 +534,10 @@ mod tests {
             ("size separation\nminimum 2\nmaximum 4", false),
             ("mingle shape\nshape bank\n  ##\n\n  ###", true),
             ("mingle shape\nshape bank\n  ##\n\n  ##\n  #.", true),
-            ("mingle shape\nshape bank\n  ##\n\n  ###\n\n  ##\n  #.", false),
+            (
+                "mingle shape\nshape bank\n  ##\n\n  ###\n\n  ##\n  #.",
+                false,
+            ),
         ];
         for grid in grids {
             for (rule, inner) in rules {
@@ -429,5 +552,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Boxy with watchtowers at interior vertices, with bricky and loopy.
+    #[test]
+    fn boxy_vertices_keep_every_solution() {
+        // Watchtowers at the six interior vertices of a 3x4 grid.
+        let towers = [
+            ("boxy", "!##@$@"),
+            ("boxy", "!+@!#$"),
+            ("boxy\nbricky", "!@@!@@"),
+            ("boxy\nbricky", "@!##!#"),
+            ("boxy", "#!+$#@"),
+            ("boxy", "$#!#@!"),
+            ("boxy", "@$$!+@"),
+            ("boxy\nbricky", "!+##+!"),
+            ("boxy", "@+++++"),
+            ("boxy\nbricky", "+$++++"),
+            ("boxy\nloopy", "++#+++"),
+            ("boxy\nloopy", "++++++"),
+            ("boxy\nminimum 2", "+@++#+"),
+            ("boxy", "@++++@"),
+        ];
+        let mut seen = [0usize; 3];
+        for (rule, v) in towers {
+            let v: Vec<char> = v.chars().collect();
+            let input = format!(
+                "{rule}\n+---+---+---+---+\n| _ . _ . _ . _ |\n+ . {} . {} . {} . +\n\
+                 | _ . _ . _ . _ |\n+ . {} . {} . {} . +\n| _ . _ . _ . _ |\n+---+---+---+---+\n",
+                v[0], v[1], v[2], v[3], v[4], v[5]
+            );
+            let expect = brute_count(&input);
+            seen[expect] += 1;
+            let mut s = make_solver(&input);
+            s.no_sat = true;
+            assert_eq!(s.solve(), expect, "{input}");
+        }
+        // Cases of every count.
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
     }
 }

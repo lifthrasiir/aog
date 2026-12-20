@@ -62,6 +62,9 @@ pub(crate) struct PropagationState {
     pub(crate) gemini_classes: Vec<Vec<CellId>>,
     /// Replica letters and the cells holding them (`replica_classes`).
     pub(crate) replica_classes: Vec<(u8, Vec<CellId>)>,
+    /// Interior vertices and their allowed Cut patterns under boxy
+    /// (`boxy_vertex_masks`).
+    pub(crate) boxy_vertex_masks: Vec<(usize, usize, u16)>,
     /// Fixed polyominoes (normalized cells) by area, filled on demand.
     pub(crate) fixed_polyominoes: Vec<Vec<Vec<(i32, i32)>>>,
 }
@@ -96,6 +99,7 @@ impl PropagationState {
             comp_epoch: u64::MAX,
             gemini_classes: Vec::new(),
             replica_classes: Vec::new(),
+            boxy_vertex_masks: Vec::new(),
             fixed_polyominoes: Vec::new(),
         }
     }
@@ -181,6 +185,11 @@ impl Solver {
                 "bricky_loopy",
                 self.puzzle.rules.bricky || self.puzzle.rules.loopy || self.inner_loopy,
                 self.propagate_bricky_loopy()
+            );
+            run_prop!(
+                "boxy_vertices",
+                !self.prop.boxy_vertex_masks.is_empty(),
+                self.propagate_boxy_vertices()
             );
             run_prop!(
                 "vertex_edge_parity",

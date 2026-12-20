@@ -594,6 +594,7 @@ impl Solver {
         }
 
         self.set_inner_loopy();
+        self.prop.boxy_vertex_masks = self.boxy_vertex_masks();
         if self.propagate().is_err() {
             return 0;
         }
@@ -650,8 +651,11 @@ impl Solver {
         // with all free polyominoes of the required size (much faster piece-based search)
         self.auto_populate_shape_bank();
         // The shapes just listed may allow only two.
-        if self.set_inner_loopy() && self.propagate().is_err() {
-            return 0;
+        if self.set_inner_loopy() {
+            self.prop.boxy_vertex_masks = self.boxy_vertex_masks();
+            if self.propagate().is_err() {
+                return 0;
+            }
         }
 
         if std::env::var_os("AOG_NO_PLACE").is_none() {
