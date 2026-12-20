@@ -142,6 +142,47 @@ impl Solver {
         Ok(num_comp)
     }
 
+    /// The least area of the piece of component `ci` given the etched and
+    /// pristine cells it holds and its balance and affinity clues: a
+    /// balance needs as many cells of the other kind (one more for `(` or
+    /// `)`), an affinity clue fixes the count of its kind.
+    fn count_clues_min_area(&self, ci: usize) -> usize {
+        let cells = &self.comp_cells[ci];
+        let e = cells.iter().filter(|&&c| self.puzzle.is_etched(c)).count();
+        let p = cells.len() - e;
+        let (mut emin, mut pmin) = (e, p);
+        for &c in cells {
+            for &k in &self.cell_clues_indexed[c] {
+                match &self.puzzle.cell_clues[k] {
+                    CellClue::Balance { kind, .. } => match kind {
+                        BalanceKind::MoreEtched => emin = emin.max(p + 1),
+                        BalanceKind::FewerEtched => pmin = pmin.max(e + 1),
+                        BalanceKind::Half => {
+                            emin = emin.max(p);
+                            pmin = pmin.max(e);
+                        }
+                    },
+                    CellClue::AreaAffinity { etched, value, .. } => {
+                        if *etched {
+                            emin = emin.max(*value);
+                        } else {
+                            pmin = pmin.max(*value);
+                        }
+                    }
+                    CellClue::PolyAffinity { etched, shape, .. } => {
+                        if *etched {
+                            emin = emin.max(shape.cells.len());
+                        } else {
+                            pmin = pmin.max(shape.cells.len());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        emin + pmin
+    }
+
     /// The least area of the piece of component `ci` given its calipers
     /// clues and bounding box (1 without them): a connected set spanning
     /// an H x W box has H + W - 1 cells or more, and H * W under boxy.
@@ -257,6 +298,9 @@ impl Solver {
             // the component's bounding box.
             if self.has_calipers && self.bridges.is_empty() {
                 local_min = local_min.max(self.calipers_min_area(ci));
+            }
+            if self.has_count_clues {
+                local_min = local_min.max(self.count_clues_min_area(ci));
             }
 
             if let Some(a0) = target_area {

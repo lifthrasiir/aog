@@ -634,21 +634,96 @@ mod tests {
         }
     }
 
+    /// Native search with the least areas that balance and affinity clues
+    /// give their pieces.
+    #[test]
+    fn count_clue_areas_keep_every_solution() {
+        let grids: [&[&[&str]]; 4] = [
+            &[&["*(", "_", "*_", "_"], &["_", "*_", "_", ")"], &["*_", "_", "*_", "*_"]],
+            &[&["()", "*_", "_", "_"], &["*_", "*_", "_", "*()"], &["_", "*_", "*_", "_"]],
+            &[&["(2", "*_", "_", "*_"], &["_", "*_", "*2)", "_"], &["*_", "_", "_", "*_"]],
+            &[&["*_", "(I", "*_", "_"], &["_", "*_", "_", "*_"], &["*_", "1)", "*_", "_"]],
+        ];
+        let mut seen = [0usize; 3];
+        for lines in grids {
+            for rules in ["maximum 3", "maximum 4", "precision 3", "minimum 2\nmaximum 4", "solitude"] {
+                let input = ll_grid(rules, lines);
+                let expect = brute_count(&input);
+                seen[expect] += 1;
+                let mut s = make_solver(&input);
+                s.no_sat = true;
+                assert_eq!(s.solve(), expect, "{input}");
+            }
+        }
+        // Unique solutions (etched cells marked *).
+        for (rules, cells) in [
+            ("precision 3", "*_,(,_,_,*_,_,*_,*_,_,_,*1),*(1"),
+            ("precision 3", "*_,*_,*_,_,),*_,_,*_,2),*_,*_,*_"),
+            ("minimum 2\nmaximum 4", "2),_,(),*_,_,*_,*_,*_,_,_,*_,*(1"),
+            ("precision 3", "),*_,*_,_,_,_,*_,*_,*_,_,*1),("),
+            ("precision 3", "_,*_,_,_,*(1,*_,*_,1),*_,*(1,*_,_"),
+            ("precision 2", "*_,_,*_,*_,_,*_,*(),_,*(),*_,(),_"),
+            ("precision 4", "_,(L,_,_,_,*_,*_,*_,*_,(),(),_"),
+            ("solitude", "(L,*_,_,_,_,(),(L,*_,_,_,_,*_"),
+            ("precision 4", "*_,*_,*_,*(),(),*_,*(),_,_,_,_,_"),
+            ("solitude", "*_,*_,_,_,_,*(),*_,_,*_,*_,*_,(L"),
+        ] {
+            let cells: Vec<&str> = cells.split(',').collect();
+            let lines: Vec<&[&str]> = cells.chunks(4).collect();
+            let input = ll_grid(rules, &lines);
+            assert_eq!(brute_count(&input), 1, "{input}");
+            let mut s = make_solver(&input);
+            s.no_sat = true;
+            assert_eq!(s.solve(), 1, "{input}");
+        }
+        assert!(seen[0] > 0 && seen[2] > 0, "{seen:?}");
+    }
+
     /// Native search with anchors kept from balloons on their side.
     #[test]
     fn anchors_balloons_keep_every_solution() {
         // Balloons away from their side, which they would touch at once.
         let grids: [&[&[&str]]; 6] = [
-            &[&["_", "_", "_", "_"], &["_", "!^", "_", "_"], &["_", "^", "_", "_"]],
-            &[&["_", "_", "_", "_"], &["!>", "!^", "!^", "!^"], &["^", "_", "_", "_"]],
-            &[&["_", "_", "_", "_"], &["_", "!<", "<", "_"], &["_", "_", "_", "_"]],
-            &[&["_", "_", "_", "_"], &["_", "!v", "!v", "_"], &["_", "^", "_", "v"]],
-            &[&["_", "_", "_", "_"], &["!>", "!>", "!>", "_"], &["_", ">", "_", "_"]],
-            &[&["_", "v", "_", "_"], &["!v", "_", "!^", "_"], &["_", "_", "^", "_"]],
+            &[
+                &["_", "_", "_", "_"],
+                &["_", "!^", "_", "_"],
+                &["_", "^", "_", "_"],
+            ],
+            &[
+                &["_", "_", "_", "_"],
+                &["!>", "!^", "!^", "!^"],
+                &["^", "_", "_", "_"],
+            ],
+            &[
+                &["_", "_", "_", "_"],
+                &["_", "!<", "<", "_"],
+                &["_", "_", "_", "_"],
+            ],
+            &[
+                &["_", "_", "_", "_"],
+                &["_", "!v", "!v", "_"],
+                &["_", "^", "_", "v"],
+            ],
+            &[
+                &["_", "_", "_", "_"],
+                &["!>", "!>", "!>", "_"],
+                &["_", ">", "_", "_"],
+            ],
+            &[
+                &["_", "v", "_", "_"],
+                &["!v", "_", "!^", "_"],
+                &["_", "_", "^", "_"],
+            ],
         ];
         let mut seen = [0usize; 3];
         for lines in grids {
-            for rules in ["maximum 3", "maximum 4", "precision 3", "minimum 2\nmaximum 5", "boxy"] {
+            for rules in [
+                "maximum 3",
+                "maximum 4",
+                "precision 3",
+                "minimum 2\nmaximum 5",
+                "boxy",
+            ] {
                 let input = ll_grid(rules, lines);
                 let expect = brute_count(&input);
                 seen[expect] += 1;

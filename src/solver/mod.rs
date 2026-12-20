@@ -105,6 +105,8 @@ pub struct Solver {
     pub(crate) has_compass_clue: bool,
     /// Whether any calipers clue is present.
     pub(crate) has_calipers: bool,
+    /// Whether any balance or affinity clue is present.
+    pub(crate) has_count_clues: bool,
     /// No interior vertex has exactly three splits (see `set_inner_loopy`).
     pub(crate) inner_loopy: bool,
     // Cell-pair constraint layer (None if no rose symbols)
@@ -303,6 +305,14 @@ impl Solver {
             .cell_clues
             .iter()
             .any(|c| matches!(c, CellClue::Calipers { .. }));
+        let has_count_clues = puzzle.cell_clues.iter().any(|c| {
+            matches!(
+                c,
+                CellClue::Balance { .. }
+                    | CellClue::AreaAffinity { .. }
+                    | CellClue::PolyAffinity { .. }
+            )
+        });
 
         // Static compass_adjacent: which cells have compass clues (never changes)
         let compass_adjacent = if has_compass_clue {
@@ -398,6 +408,7 @@ impl Solver {
             place_cnt_uncut: Vec::new(),
             has_compass_clue,
             has_calipers,
+            has_count_clues,
             inner_loopy: false,
             pair_layer: None,
             pair_branch: pair::PairBranchState::new(),
