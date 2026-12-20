@@ -427,11 +427,16 @@ impl Solver {
                 .iter()
                 .any(|er| er.boxy || er.non_boxy);
         if section_rules && self.bridges.is_empty() {
+            let mut info = SectionInfo {
+                sums: vec![None; num_comp],
+                group: vec![None; self.grid.num_cells()],
+            };
             for ci in 0..num_comp {
                 if !self.comp_cells[ci].is_empty() && !self.is_sealed(ci) {
-                    self.ll_sections(ci, &mut cut, &mut uncut)?;
+                    self.ll_sections(ci, &mut cut, &mut uncut, &mut info)?;
                 }
             }
+            self.ll_section_merges(&info, &mut cut);
         }
 
         // Merges that would break a bound which only grows with the piece.
@@ -665,11 +670,76 @@ impl Solver {
 
     /// Section bounds of growing component `ci` (see the module
     /// documentation): pushes forced edges, or fails.
+    /// Components that cannot be one piece for the sections their union
+    /// would hold (all edges between them Uncut) are cut apart: too many
+    /// sections for sectioned; under submatch, finished sections that
+    /// differ, or an unfinished one (two joined by an edge of their kind)
+    /// larger than a finished one; under the boxy rule of a kind, two
+    /// sections of it joined whose bounding box holds a cell of the other
+    /// kind or none.
+    fn ll_section_merges(&self, info: &SectionInfo, cut: &mut Vec<EdgeId>) {
+        let rules = &self.puzzle.rules;
+        let etched = |c: CellId| self.puzzle.is_etched(c);
+        for e in 0..self.grid.num_edges() {
+            if self.edges[e] != EdgeState::Unknown {
+                continue;
+            }
+            let (a, b) = self.grid.edge_cells(e);
+            if !self.grid.cell_exists[a] || !self.grid.cell_exists[b] {
+                continue;
+            }
+            let (x, y) = (self.curr_comp_id[a], self.curr_comp_id[b]);
+            if x == y {
+                continue;
+            }
+            let (Some(sx), Some(sy)) = (&info.sums[x], &info.sums[y]) else {
+                continue;
+            };
+            let (Some((na, ba)), Some((nb, bb))) = (info.group[a], info.group[b]) else {
+                continue;
+            };
+            let same = etched(a) == etched(b);
+            let mut bad = rules.sectioned.is_some_and(|n| {
+                sx.closed + sy.closed + usize::from(sx.any_open || sy.any_open) > n
+            });
+            if rules.submatch {
+                let joined = if same { na + nb } else { 0 };
+                for (s, t) in [(sx, sy), (sy, sx)] {
+                    if let Some((key, size)) = &s.finished {
+                        bad |= t.max_open > *size || joined > *size;
+                        if let Some((other, _)) = &t.finished {
+                            bad |= other != key;
+                        }
+                    }
+                }
+            }
+            let er = if etched(a) {
+                &rules.etched_rules
+            } else {
+                &rules.pristine_rules
+            };
+            if same && er.boxy && !bad {
+                let (r0, r1) = (ba.0.min(bb.0), ba.1.max(bb.1));
+                let (c0, c1) = (ba.2.min(bb.2), ba.3.max(bb.3));
+                bad = (r0..=r1).any(|r| {
+                    (c0..=c1).any(|col| {
+                        let c = self.grid.cell_id(r, col);
+                        !self.grid.cell_exists[c] || etched(c) != etched(a)
+                    })
+                });
+            }
+            if bad {
+                cut.push(e);
+            }
+        }
+    }
+
     fn ll_sections(
         &self,
         ci: usize,
         cut: &mut Vec<EdgeId>,
         uncut: &mut Vec<EdgeId>,
+        info: &mut SectionInfo,
     ) -> Result<(), ()> {
         let rules = &self.puzzle.rules;
         let cells = &self.comp_cells[ci];
@@ -710,6 +780,28 @@ impl Solver {
         }
         let closed = groups.iter().filter(|(_, open)| !open).count();
         let any_open = groups.iter().any(|(_, open)| *open);
+        let mut sum = SectionSum {
+            closed,
+            any_open,
+            finished: None,
+            max_open: 0,
+        };
+        for (g, open) in &groups {
+            let (mut r0, mut r1, mut c0, mut c1) = (usize::MAX, 0, usize::MAX, 0);
+            for &c in g {
+                let (r, col) = self.grid.cell_pos(c);
+                (r0, r1, c0, c1) = (r0.min(r), r1.max(r), c0.min(col), c1.max(col));
+            }
+            for &c in g {
+                info.group[c] = Some((g.len(), (r0, r1, c0, c1)));
+            }
+            if *open {
+                sum.max_open = sum.max_open.max(g.len());
+            } else if rules.submatch && sum.finished.is_none() {
+                sum.finished = Some((self.submatch_key(g), g.len()));
+            }
+        }
+        info.sums[ci] = Some(sum);
 
         if let Some(n) = rules.sectioned {
             if closed + usize::from(any_open) > n {
@@ -808,4 +900,25 @@ impl Solver {
         }
         Ok(())
     }
+}
+
+/// What `ll_sections` found of a component's sections.
+#[derive(Clone)]
+struct SectionSum {
+    /// Finished sections (no edge to a cell of their kind left to join).
+    closed: usize,
+    any_open: bool,
+    /// Under submatch, the shape and size of a finished section.
+    finished: Option<(crate::types::Shape, usize)>,
+    /// Size of the largest unfinished section.
+    max_open: usize,
+}
+
+/// Rows, then columns, inclusive.
+type Bbox = (usize, usize, usize, usize);
+
+struct SectionInfo {
+    sums: Vec<Option<SectionSum>>,
+    /// Size and bounding box (rows, then columns) of each cell's section.
+    group: Vec<Option<(usize, Bbox)>>,
 }
