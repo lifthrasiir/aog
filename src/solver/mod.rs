@@ -109,6 +109,9 @@ pub struct Solver {
     pub(crate) has_count_clues: bool,
     /// No interior vertex has exactly three splits (see `set_inner_loopy`).
     pub(crate) inner_loopy: bool,
+    /// Under `inner_loopy`, the two areas of the two colours, if they
+    /// differ.
+    pub(crate) two_color_areas: Option<(usize, usize)>,
     /// Under mismatch, how many shapes of each area pieces may have
     /// (`usize::MAX`: too many to count); empty otherwise.
     pub(crate) mismatch_caps: Vec<usize>,
@@ -413,6 +416,7 @@ impl Solver {
             has_calipers,
             has_count_clues,
             inner_loopy: false,
+            two_color_areas: None,
             mismatch_caps: Vec::new(),
             pair_layer: None,
             pair_branch: pair::PairBranchState::new(),

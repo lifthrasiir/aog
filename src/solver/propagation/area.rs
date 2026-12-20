@@ -42,6 +42,12 @@ impl Solver {
     /// Flood fill, assign component IDs, compute target areas,
     /// growth edges, same-area merges, rose window propagation.
     /// Returns the number of components.
+    /// `build_components` for tests: the number of components.
+    #[cfg(test)]
+    pub(crate) fn build_components_for_test(&mut self) -> usize {
+        self.build_components().unwrap()
+    }
+
     fn build_components(&mut self) -> Result<usize, ()> {
         // Components only depend on Uncut edges: if none were set or undone
         // since the last build, reuse ids/cells and redo only what depends
@@ -1593,6 +1599,9 @@ impl Solver {
             };
         }
         step!(self.propagate_size_separation(num_comp));
+        if self.inner_loopy {
+            step!(self.propagate_two_colors(num_comp));
+        }
 
         // Cache growth edge counts for edge selection heuristic
         // (growth_edges may contain stale Cut edges from build_components, so filter)

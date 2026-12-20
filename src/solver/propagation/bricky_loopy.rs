@@ -52,7 +52,124 @@ impl Solver {
         }
         tracing::info!(two_sizes, two_shapes, "no T junction between four cells");
         self.inner_loopy = true;
+        // The two colours by area, when the areas tell them apart.
+        let areas: Vec<usize> = if two_sizes {
+            vec![self.eff_min_area, self.eff_max_area]
+        } else {
+            let mut a: Vec<usize> = rules.shape_bank.iter().map(|s| s.cells.len()).collect();
+            a.sort_unstable();
+            a.dedup();
+            a
+        };
+        self.two_color_areas = match areas[..] {
+            [lo, hi] if lo < hi => Some((lo, hi)),
+            _ => None,
+        };
         true
+    }
+
+    /// Under `inner_loopy` the pieces take two colours (sizes or shapes)
+    /// and adjacent pieces differ: over components, an Uncut edge keeps the
+    /// colour and a Cut edge switches it. A parity union-find over the Cut
+    /// edges between components (and their areas, when the colours are
+    /// two areas) finds odd cycles, and decides an Unknown edge between
+    /// components already related: Uncut for the same colour, else Cut.
+    pub(crate) fn propagate_two_colors(&mut self, num_comp: usize) -> Result<bool, ()> {
+        // Node num_comp is the colour of the smaller area.
+        let mut parent: Vec<usize> = (0..=num_comp).collect();
+        let mut parity = vec![0u8; num_comp + 1];
+        fn find(parent: &mut [usize], parity: &mut [u8], x: usize) -> (usize, u8) {
+            let mut root = x;
+            let mut p = 0;
+            while parent[root] != root {
+                p ^= parity[root];
+                root = parent[root];
+            }
+            // Compress the path.
+            let mut cur = x;
+            let mut cp = p;
+            while parent[cur] != cur {
+                let next = parent[cur];
+                let np = cp ^ parity[cur];
+                parent[cur] = root;
+                parity[cur] = cp;
+                cur = next;
+                cp = np;
+            }
+            (root, p)
+        }
+        let union = |parent: &mut Vec<usize>, parity: &mut Vec<u8>, a: usize, b: usize, d: u8| {
+            let (ra, pa) = find(parent, parity, a);
+            let (rb, pb) = find(parent, parity, b);
+            if ra == rb {
+                return pa ^ pb == d;
+            }
+            parent[ra] = rb;
+            parity[ra] = pa ^ pb ^ d;
+            true
+        };
+        if let Some((lo, hi)) = self.two_color_areas {
+            for ci in 0..num_comp {
+                let sz = self.curr_comp_sz[ci];
+                if sz == 0 {
+                    continue;
+                }
+                let (amin, amax) = (
+                    self.prop.curr_min_area[ci].max(sz),
+                    self.prop.curr_max_area[ci],
+                );
+                let color = if amax <= lo {
+                    Some(0)
+                } else if amin >= hi {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(c) = color {
+                    if !union(&mut parent, &mut parity, ci, num_comp, c) {
+                        return Err(());
+                    }
+                }
+            }
+        }
+        let mut unknown = Vec::new();
+        for e in 0..self.grid.num_edges() {
+            let (a, b) = self.grid.edge_cells(e);
+            if !self.grid.cell_exists[a] || !self.grid.cell_exists[b] {
+                continue;
+            }
+            let (ca, cb) = (self.curr_comp_id[a], self.curr_comp_id[b]);
+            if ca == cb {
+                continue;
+            }
+            match self.edges[e] {
+                EdgeState::Cut => {
+                    if !union(&mut parent, &mut parity, ca, cb, 1) {
+                        return Err(());
+                    }
+                }
+                EdgeState::Unknown => unknown.push((e, ca, cb)),
+                EdgeState::Uncut => {}
+            }
+        }
+        let mut progress = false;
+        for (e, ca, cb) in unknown {
+            let (ra, pa) = find(&mut parent, &mut parity, ca);
+            let (rb, pb) = find(&mut parent, &mut parity, cb);
+            if ra != rb || self.edges[e] != EdgeState::Unknown {
+                continue;
+            }
+            let s = if pa == pb {
+                EdgeState::Uncut
+            } else {
+                EdgeState::Cut
+            };
+            if !self.set_edge(e, s) {
+                return Err(());
+            }
+            progress = true;
+        }
+        Ok(progress)
     }
 
     /// Cut patterns allowed at interior vertices (four existing cells) under
@@ -496,6 +613,29 @@ mod tests {
         // Two sizes leave few partitions: strips, rings, and none at all.
         let grids = [
             "\
++---+---+---+---+---+---+---+
+| _ . 2 . _ . _ . _ . _ . _ |
++---+---+---+---+---+---+---+
+",
+            "\
++---+---+---+---+
+| _ . _ . _ . _ |
++ . +---+---+ . +
+| _ |       | 1 |
++ . +       + . +
+| _ |       | _ |
++ . +---+---+ . +
+| _ . _ . _ . _ |
++---+---+---+---+
+",
+            "\
++---+---+---+---+---+
+| _ . _ . _ . 3 . _ |
++ . +---+---+---+ . +
+| _ . _ . _ . _ . _ |
++---+---+---+---+---+
+",
+            "\
 +---+---+---+---+
 | _ . _ . _ . _ |
 +---+---+---+---+
@@ -534,6 +674,7 @@ mod tests {
             ("size separation\nminimum 2\nmaximum 4", false),
             ("mingle shape\nshape bank\n  ##\n\n  ###", true),
             ("mingle shape\nshape bank\n  ##\n\n  ##\n  #.", true),
+            ("mingle shape\nshape bank\n  ###\n\n  ##\n  #.", true),
             (
                 "mingle shape\nshape bank\n  ##\n\n  ###\n\n  ##\n  #.",
                 false,
@@ -590,5 +731,38 @@ mod tests {
         }
         // Cases of every count.
         assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+    }
+
+    /// Two colours over components: a1 alone and a2-b2 differ, as do a1 and
+    /// b1, so b1 and a2-b2 have one colour: b1|b2 is Uncut; were it Cut, the
+    /// three would make an odd cycle.
+    #[test]
+    fn two_colors_follow_parity() {
+        let input = "mingle shape\nshape bank\n  ###\n\n  ##\n  #.\n\
+                     +---+---+---+\n| _ . _ . _ |\n+ . + . + . +\n| _ . _ . _ |\n\
+                     + . + . + . +\n| _ . _ . _ |\n+---+---+---+\n";
+        for b1b2 in [EdgeState::Unknown, EdgeState::Cut] {
+            let mut s = make_solver(input);
+            s.inner_loopy = true;
+            let (a1, a2, b1, b2) = (0, 1, 3, 4);
+            let e = |s: &Solver, x, y| s.grid.edge_between(x, y).unwrap();
+            for (x, y, st) in [
+                (a1, a2, EdgeState::Cut),
+                (a1, b1, EdgeState::Cut),
+                (a2, b2, EdgeState::Uncut),
+                (b1, b2, b1b2),
+            ] {
+                let eid = e(&s, x, y);
+                s.edges[eid] = st;
+            }
+            let num_comp = s.build_components_for_test();
+            let r = s.propagate_two_colors(num_comp);
+            if b1b2 == EdgeState::Cut {
+                assert!(r.is_err());
+            } else {
+                assert!(r.is_ok());
+                assert_eq!(s.edges[e(&s, b1, b2)], EdgeState::Uncut);
+            }
+        }
     }
 }
